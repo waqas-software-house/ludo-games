@@ -104,6 +104,15 @@ private enum class HubFilter(val label: String) {
     CASUAL("Casual Puzzles")
 }
 
+data class GameLaunchOptions(
+    val gameKey: GameKey,
+    val recover: Boolean = false,
+    val dailySeed: Int? = null,
+    val isCupMatch: Boolean = false,
+    val manualPlayers: Int? = null,
+    val openPlayerSetup: Boolean = false
+)
+
 @Composable
 fun ArcadeHubScreen(
     environmentMode: PlayEnvironmentMode,
@@ -119,7 +128,7 @@ fun ArcadeHubScreen(
     tournamentState: TournamentState?,
     statusMessage: String?,
     onClearStatusMessage: () -> Unit,
-    onLaunchGame: (GameKey, recover: Boolean, dailySeed: Int?, isCupMatch: Boolean) -> Unit,
+    onLaunchGame: (GameLaunchOptions) -> Unit,
     onDiscardRecovery: (GameKey) -> Unit,
     onOpenOnlineArena: () -> Unit,
     onStartTournament: (GameKey, AiDifficulty, String) -> Unit,
@@ -167,7 +176,8 @@ fun ArcadeHubScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .testTag("hub_games_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -366,25 +376,66 @@ fun ArcadeHubScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Button(
-                                onClick = { onLaunchGame(GameKey.LUDO, false, null, false) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = RoyalGold,
-                                    contentColor = Color(0xFF0A0F1F)
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("hero_quick_play_button")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("Quick Play Ludo", fontWeight = FontWeight.Bold)
+                                Button(
+                                    onClick = { onLaunchGame(GameLaunchOptions(GameKey.LUDO, recover = false)) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RoyalGold,
+                                        contentColor = Color(0xFF0A0F1F)
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("hero_quick_play_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("New Ludo", fontWeight = FontWeight.Bold)
+                                }
+                                Surface(
+                                    onClick = {
+                                        onLaunchGame(
+                                            GameLaunchOptions(
+                                                gameKey = GameKey.LUDO,
+                                                recover = false,
+                                                openPlayerSetup = true
+                                            )
+                                        )
+                                    },
+                                    color = ext.glassSurface.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("hero_manual_setup_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Groups,
+                                            contentDescription = "2-4P Manual Players Setup",
+                                            tint = RoyalGold,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = "2–4P Setup",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = RoyalGold,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -431,13 +482,13 @@ fun ArcadeHubScreen(
                                     )
                                 }
                                 Button(
-                                    onClick = { onLaunchGame(latest.gameKey, true, null, false) },
+                                    onClick = { onLaunchGame(GameLaunchOptions(latest.gameKey, recover = true)) },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = EmeraldAccent,
                                         contentColor = Color(0xFF0A0F1F)
                                     ),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.height(48.dp)
+                                    modifier = Modifier.height(48.dp).testTag("banner_resume_button")
                                 ) {
                                     Text("Resume", fontWeight = FontWeight.Bold)
                                 }
@@ -560,7 +611,13 @@ fun ArcadeHubScreen(
                         }
                         Button(
                             onClick = {
-                                onLaunchGame(dailyChallenge.gameKey, false, dailyChallenge.seed, false)
+                                onLaunchGame(
+                                    GameLaunchOptions(
+                                        gameKey = dailyChallenge.gameKey,
+                                        recover = false,
+                                        dailySeed = dailyChallenge.seed
+                                    )
+                                )
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (dailyCompletedToday) EmeraldAccent else RoyalGold,
@@ -691,7 +748,26 @@ fun ArcadeHubScreen(
                     game = game,
                     stat = stat,
                     hasRecovery = hasRecovery,
-                    onPlay = { onLaunchGame(game, hasRecovery, null, false) }
+                    onNewGame = { onLaunchGame(GameLaunchOptions(gameKey = game, recover = false)) },
+                    onResumeGame = { onLaunchGame(GameLaunchOptions(gameKey = game, recover = true)) },
+                    onManualPlayers = { count ->
+                        onLaunchGame(
+                            GameLaunchOptions(
+                                gameKey = game,
+                                recover = false,
+                                manualPlayers = count
+                            )
+                        )
+                    },
+                    onOpenPlayersStudio = {
+                        onLaunchGame(
+                            GameLaunchOptions(
+                                gameKey = game,
+                                recover = false,
+                                openPlayerSetup = true
+                            )
+                        )
+                    }
                 )
             }
 
@@ -729,7 +805,9 @@ fun ArcadeHubScreen(
             leaderboardState = leaderboardState,
             tournamentState = tournamentState,
             onStartTournament = { game, diff -> onStartTournament(game, diff, playerName) },
-            onPlayTournamentMatch = { game -> onLaunchGame(game, false, null, true) },
+            onPlayTournamentMatch = { game ->
+                onLaunchGame(GameLaunchOptions(gameKey = game, recover = false, isCupMatch = true))
+            },
             onResetTournament = onResetTournament,
             onGoOnlineSignIn = {
                 featuresSheetTab = null
@@ -745,7 +823,10 @@ private fun ArcadeGameCard(
     game: GameKey,
     stat: GameStat?,
     hasRecovery: Boolean,
-    onPlay: () -> Unit
+    onNewGame: () -> Unit,
+    onResumeGame: () -> Unit,
+    onManualPlayers: (Int) -> Unit,
+    onOpenPlayersStudio: () -> Unit
 ) {
     val accent = when (game) {
         GameKey.LUDO -> RoyalGold
@@ -754,6 +835,7 @@ private fun ArcadeGameCard(
         GameKey.BALL_SORT -> VioletAccent
         GameKey.CASUAL_2048 -> AmberAccent
     }
+    val supportsManualMultiplayer = game == GameKey.LUDO || game == GameKey.CARROM
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -764,103 +846,215 @@ private fun ArcadeGameCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onPlay)
+            .clickable(onClick = onNewGame)
             .testTag("game_card_${game.id}")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .padding(14.dp)
                 .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            GameArtworkThumbnail(game = game, accent = accent)
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                GameArtworkThumbnail(game = game, accent = accent)
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        color = accent.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(6.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = game.category.label.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                    if ((stat?.bestStreak ?: 0L) > 1L) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        Surface(
+                            color = accent.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Whatshot,
-                                contentDescription = null,
-                                tint = CrimsonAccent,
-                                modifier = Modifier.size(13.dp)
-                            )
                             Text(
-                                text = "${stat?.bestStreak}",
+                                text = game.category.label.uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CrimsonAccent
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        if ((stat?.bestStreak ?: 0L) > 1L) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Whatshot,
+                                    contentDescription = null,
+                                    tint = CrimsonAccent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "${stat?.bestStreak}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CrimsonAccent
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = game.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = game.subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        val metricText = when (game) {
+                            GameKey.BALL_SORT -> "Best Lv ${stat?.bestLevel ?: 1L}"
+                            GameKey.BUBBLE -> "Best ${stat?.highScore ?: 0L} • Lv ${stat?.bestLevel ?: 1L}"
+                            else -> "Best ${stat?.highScore ?: 0L} pts"
+                        }
+                        Text(
+                            text = metricText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent
+                        )
+                        if ((stat?.wins ?: 0L) > 0L) {
+                            Text(
+                                text = "• ${stat?.wins} Wins",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
-                Text(
-                    text = game.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = game.subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(top = 2.dp)
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.End
                 ) {
-                    val metricText = when (game) {
-                        GameKey.BALL_SORT -> "Best Lv ${stat?.bestLevel ?: 1L}"
-                        GameKey.BUBBLE -> "Best ${stat?.highScore ?: 0L} • Lv ${stat?.bestLevel ?: 1L}"
-                        else -> "Best ${stat?.highScore ?: 0L} pts"
+                    Button(
+                        onClick = onNewGame,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accent,
+                            contentColor = Color(0xFF0A0F1F)
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("play_button_${game.id}")
+                    ) {
+                        Text(if (hasRecovery) "New Game" else "Play", fontWeight = FontWeight.Bold)
                     }
-                    Text(
-                        text = metricText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = accent
-                    )
-                    if ((stat?.wins ?: 0L) > 0L) {
-                        Text(
-                            text = "• ${stat?.wins} Wins",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (hasRecovery) {
+                        Surface(
+                            onClick = onResumeGame,
+                            color = EmeraldAccent.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, EmeraldAccent),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("resume_button_${game.id}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            ) {
+                                Text(
+                                    text = "Resume",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            Button(
-                onClick = onPlay,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = Color(0xFF0A0F1F)
-                ),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("play_button_${game.id}")
-            ) {
-                Text(if (hasRecovery) "Resume" else "Play", fontWeight = FontWeight.Bold)
+            if (supportsManualMultiplayer) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "OFFLINE MANUAL MULTIPLAYER (PASS & PLAY)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "No Login Needed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldAccent
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(2, 3, 4).forEach { count ->
+                                Surface(
+                                    onClick = { onManualPlayers(count) },
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("hub_${game.id}_manual_${count}p")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                        Text(
+                                            text = "${count}P Manual",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                onClick = onOpenPlayersStudio,
+                                color = accent.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, accent),
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .height(48.dp)
+                                    .testTag("hub_${game.id}_studio")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                    Text(
+                                        text = "Players",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -99,6 +99,47 @@ object TextureFactory {
         return uploadBitmap(bmp)
     }
 
+    /** 3x2 texture atlas encoding faces 1..6 for a true 6-sided 3D Ludo die. */
+    fun createDiceAtlasTexture(bgArgb: Int = 0xFFFCFDFD.toInt(), pipArgb: Int = 0xFF0F172A.toInt()): Int {
+        val cell = 256
+        val bmp = Bitmap.createBitmap(cell * 3, cell * 2, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(bgArgb)
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 8f
+            color = 0x24000000
+        }
+        val pipPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        for (face in 1..6) {
+            val col = (face - 1) % 3
+            val row = (face - 1) / 3
+            val ox = col * cell.toFloat()
+            val oy = row * cell.toFloat()
+            c.drawRoundRect(
+                RectF(ox + 12f, oy + 12f, ox + cell - 12f, oy + cell - 12f),
+                30f, 30f, borderPaint
+            )
+            pipPaint.color = if (face == 1) 0xFFDC2626.toInt() else pipArgb
+            val r = if (face == 1) 34f else 22f
+            val lo = cell * 0.27f
+            val mid = cell * 0.50f
+            val hi = cell * 0.73f
+            val pts = when (face) {
+                1 -> listOf(mid to mid)
+                2 -> listOf(lo to lo, hi to hi)
+                3 -> listOf(lo to lo, mid to mid, hi to hi)
+                4 -> listOf(lo to lo, hi to lo, lo to hi, hi to hi)
+                5 -> listOf(lo to lo, hi to lo, mid to mid, lo to hi, hi to hi)
+                else -> listOf(lo to lo, hi to lo, lo to mid, hi to mid, lo to hi, hi to hi)
+            }
+            pts.forEach { (px, py) -> c.drawCircle(ox + px, oy + py, r, pipPaint) }
+        }
+        return uploadBitmap(bmp)
+    }
+
     fun create2048TileTexture(value: Int): Int {
         val size = 256
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

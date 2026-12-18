@@ -391,4 +391,125 @@ object MeshFactory {
         }
         return b.build()
     }
+
+    /** Precision 3D torus ring for pocket bezels, vial collars, and pedestals. */
+    fun createTorusRing(
+        majorRadius: Float,
+        minorRadius: Float,
+        majorSegments: Int = 28,
+        minorSegments: Int = 12
+    ): GpuMesh {
+        val b = MeshBuilder()
+        for (i in 0..majorSegments) {
+            val u = i.toFloat() / majorSegments
+            val theta = u * 2.0 * PI
+            val cosT = cos(theta).toFloat()
+            val sinT = sin(theta).toFloat()
+            for (j in 0..minorSegments) {
+                val v = j.toFloat() / minorSegments
+                val phi = v * 2.0 * PI
+                val cosP = cos(phi).toFloat()
+                val sinP = sin(phi).toFloat()
+                val r = majorRadius + minorRadius * cosP
+                val x = r * cosT
+                val y = minorRadius * sinP
+                val z = r * sinT
+                val nx = cosP * cosT
+                val ny = sinP
+                val nz = cosP * sinT
+                b.addVertex(x, y, z, nx, ny, nz, u, v)
+            }
+        }
+        val stride = minorSegments + 1
+        for (i in 0 until majorSegments) {
+            for (j in 0 until minorSegments) {
+                val a = i * stride + j
+                val c = (i + 1) * stride + j
+                val d = (i + 1) * stride + (j + 1)
+                val e = i * stride + (j + 1)
+                b.addQuad(a, e, d, c)
+            }
+        }
+        return b.build()
+    }
+
+    /**
+     * Beveled 3D die mapping faces to a 3x2 atlas:
+     * (0,0)=1 (+Y), (1,0)=2 (+Z), (2,0)=3 (+X), (0,1)=4 (-X), (1,1)=5 (-Z), (2,1)=6 (-Y).
+     */
+    fun createDiceCube(size: Float = 0.54f, bevel: Float = 0.065f): GpuMesh {
+        val h = size * 0.5f
+        val bv = bevel.coerceAtMost(h * 0.38f)
+        val ih = h - bv
+        val b = MeshBuilder()
+
+        fun addAtlasQuad(
+            p0: Triple<Float, Float, Float>,
+            p1: Triple<Float, Float, Float>,
+            p2: Triple<Float, Float, Float>,
+            p3: Triple<Float, Float, Float>,
+            nx: Float, ny: Float, nz: Float,
+            cellCol: Int, cellRow: Int,
+            solidIvory: Boolean = false
+        ) {
+            val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+            val ux = nx / len; val uy = ny / len; val uz = nz / len
+            val u0: Float; val v0: Float; val u1: Float; val v1: Float
+            if (solidIvory) {
+                u0 = 0.02f; v0 = 0.02f; u1 = 0.04f; v1 = 0.04f
+            } else {
+                val padU = 0.015f
+                val padV = 0.02f
+                u0 = cellCol / 3f + padU
+                u1 = (cellCol + 1) / 3f - padU
+                v0 = cellRow / 2f + padV
+                v1 = (cellRow + 1) / 2f - padV
+            }
+            val i0 = b.addVertex(p0.first, p0.second, p0.third, ux, uy, uz, u0, v0)
+            val i1 = b.addVertex(p1.first, p1.second, p1.third, ux, uy, uz, u1, v0)
+            val i2 = b.addVertex(p2.first, p2.second, p2.third, ux, uy, uz, u1, v1)
+            val i3 = b.addVertex(p3.first, p3.second, p3.third, ux, uy, uz, u0, v1)
+            b.addQuad(i0, i1, i2, i3)
+        }
+
+        // Top (+Y) -> 1 pip (0,0)
+        addAtlasQuad(Triple(-ih, h, -ih), Triple(-ih, h, ih), Triple(ih, h, ih), Triple(ih, h, -ih), 0f, 1f, 0f, 0, 0)
+        // Bottom (-Y) -> 6 pips (2,1)
+        addAtlasQuad(Triple(-ih, -h, ih), Triple(-ih, -h, -ih), Triple(ih, -h, -ih), Triple(ih, -h, ih), 0f, -1f, 0f, 2, 1)
+        // Front (+Z) -> 2 pips (1,0)
+        addAtlasQuad(Triple(-ih, ih, h), Triple(-ih, -ih, h), Triple(ih, -ih, h), Triple(ih, ih, h), 0f, 0f, 1f, 1, 0)
+        // Back (-Z) -> 5 pips (1,1)
+        addAtlasQuad(Triple(ih, ih, -h), Triple(ih, -ih, -h), Triple(-ih, -ih, -h), Triple(-ih, ih, -h), 0f, 0f, -1f, 1, 1)
+        // Right (+X) -> 3 pips (2,0)
+        addAtlasQuad(Triple(h, ih, ih), Triple(h, -ih, ih), Triple(h, -ih, -ih), Triple(h, ih, -ih), 1f, 0f, 0f, 2, 0)
+        // Left (-X) -> 4 pips (0,1)
+        addAtlasQuad(Triple(-h, ih, -ih), Triple(-h, -ih, -ih), Triple(-h, -ih, ih), Triple(-h, ih, ih), -1f, 0f, 0f, 0, 1)
+
+        // Chamfer bevels sampled from pure ivory margin
+        fun bevelQuad(
+            p0: Triple<Float, Float, Float>,
+            p1: Triple<Float, Float, Float>,
+            p2: Triple<Float, Float, Float>,
+            p3: Triple<Float, Float, Float>,
+            nx: Float, ny: Float, nz: Float
+        ) = addAtlasQuad(p0, p1, p2, p3, nx, ny, nz, 0, 0, solidIvory = true)
+
+        // 4 top bevels
+        bevelQuad(Triple(-ih, ih, h), Triple(ih, ih, h), Triple(ih, h, ih), Triple(-ih, h, ih), 0f, 1f, 1f)
+        bevelQuad(Triple(ih, ih, -h), Triple(-ih, ih, -h), Triple(-ih, h, -ih), Triple(ih, h, -ih), 0f, 1f, -1f)
+        bevelQuad(Triple(h, ih, ih), Triple(h, ih, -ih), Triple(ih, h, -ih), Triple(ih, h, ih), 1f, 1f, 0f)
+        bevelQuad(Triple(-h, ih, -ih), Triple(-h, ih, ih), Triple(-ih, h, ih), Triple(-ih, h, -ih), -1f, 1f, 0f)
+        // 4 bottom bevels
+        bevelQuad(Triple(-ih, -h, ih), Triple(ih, -h, ih), Triple(ih, -ih, h), Triple(-ih, -ih, h), 0f, -1f, 1f)
+        bevelQuad(Triple(ih, -h, -ih), Triple(-ih, -h, -ih), Triple(-ih, -ih, -h), Triple(ih, -ih, -h), 0f, -1f, -1f)
+        bevelQuad(Triple(ih, -h, ih), Triple(ih, -h, -ih), Triple(h, -ih, -ih), Triple(h, -ih, ih), 1f, -1f, 0f)
+        bevelQuad(Triple(-ih, -h, -ih), Triple(-ih, -h, ih), Triple(-h, -ih, ih), Triple(-h, -ih, -ih), -1f, -1f, 0f)
+        // 4 vertical corner bevels
+        bevelQuad(Triple(ih, -ih, h), Triple(h, -ih, ih), Triple(h, ih, ih), Triple(ih, ih, h), 1f, 0f, 1f)
+        bevelQuad(Triple(h, -ih, -ih), Triple(ih, -ih, -h), Triple(ih, ih, -h), Triple(h, ih, -ih), 1f, 0f, -1f)
+        bevelQuad(Triple(-ih, -ih, -h), Triple(-h, -ih, -ih), Triple(-h, ih, -ih), Triple(-ih, ih, -h), -1f, 0f, -1f)
+        bevelQuad(Triple(-h, -ih, ih), Triple(-ih, -ih, h), Triple(-ih, ih, h), Triple(-h, ih, ih), -1f, 0f, 1f)
+
+        return b.build()
+    }
 }

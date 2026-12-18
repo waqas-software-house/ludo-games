@@ -14,7 +14,7 @@ import com.example.engine3d.TextureFactory
 import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlin.random.Random
 
 data class BallSort3DRenderState(
     val vials: List<List<BallColor>> = emptyList(),
@@ -29,16 +29,29 @@ private data class VialLayoutPos(
     val wz: Float
 )
 
+private data class BallSortSpark(
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var r: Float,
+    var g: Float,
+    var b: Float,
+    var life: Float
+)
+
 /**
  * True OpenGL ES 3.0 3D scene for Ball Sort featuring transparent glass test tubes
- * (`glassMode = true` sorted back-to-front after opaque 3D PBR spheres inside) and
- * smooth parabolic arc ball transfers.
+ * (`glassMode = true` sorted back-to-front after opaque 3D PBR spheres inside),
+ * torus borosilicate rims, celebratory vial-complete particles, and smooth parabolic arc transfers.
  */
 class BallSort3DScene(
     val camera: Camera3DController = Camera3DController(
         initialPreset = CameraPreset.LOW_ANGLE,
-        baseDistance = 8.4f,
-        targetY = 0.65f
+        baseDistance = 8.3f,
+        targetY = 0.62f
     )
 ) : ArcadeSceneRenderer {
 
@@ -47,15 +60,21 @@ class BallSort3DScene(
     @Volatile
     var renderState: BallSort3DRenderState = BallSort3DRenderState()
 
+    private var studioStageMesh: GpuMesh? = null
     private var rackMesh: GpuMesh? = null
     private var socketRingMesh: GpuMesh? = null
     private var ballMesh: GpuMesh? = null
     private var glassTubeMesh: GpuMesh? = null
     private var shadowMesh: GpuMesh? = null
     private var rimCollarMesh: GpuMesh? = null
+    private var sparkMesh: GpuMesh? = null
 
     private var shadowTexId = 0
+    private var glowTexId = 0
     private var animClock = 0f
+    private var lastVialCount = -1
+    private val previouslyCompleteVials = HashSet<Int>()
+    private val particles = ArrayList<BallSortSpark>(48)
     private val model = FloatArray(16)
 
     companion object {
@@ -68,13 +87,16 @@ class BallSort3DScene(
     override fun onSurfaceCreated(quality: GraphicsQuality, boardTheme: BoardTheme) {
         shader.compileIfNeeded()
         val segs = quality.sphereSegments
+        studioStageMesh = MeshFactory.createPlane(24f, 24f)
         rackMesh = MeshFactory.createChamferedBlock(6.2f, 0.26f, 3.6f, 0.08f)
         socketRingMesh = MeshFactory.createCylinder(0.32f, 0.34f, 0.06f, segs)
         ballMesh = MeshFactory.createSphere(BALL_RADIUS, (segs * 0.8f).toInt().coerceAtLeast(14), segs)
         glassTubeMesh = MeshFactory.createGlassTube(TUBE_OUTER_R, TUBE_INNER_R, TUBE_HEIGHT, segs)
         shadowMesh = MeshFactory.createPlane(0.75f, 0.75f)
-        rimCollarMesh = MeshFactory.createCylinder(0.305f, 0.305f, 0.045f, segs)
+        rimCollarMesh = MeshFactory.createTorusRing(0.262f, 0.025f, segs, 10)
+        sparkMesh = MeshFactory.createPlane(0.20f, 0.20f)
         shadowTexId = TextureFactory.createSoftShadowTexture()
+        glowTexId = TextureFactory.createGlowParticleTexture()
     }
 
     override fun onSurfaceChanged(width: Int, height: Int) {
@@ -91,13 +113,13 @@ class BallSort3DScene(
             }
         }
         val topRowCount = (count + 1) / 2
-        val botRowCount = count - topRowCount
         val spacing = 0.92f
         val list = ArrayList<VialLayoutPos>(count)
         val topStart = -((topRowCount - 1) * spacing) * 0.5f
         for (i in 0 until topRowCount) {
             list.add(VialLayoutPos(i, topStart + i * spacing, -0.78f))
         }
+        val botRowCount = count - topRowCount
         val botStart = -((botRowCount - 1) * spacing) * 0.5f
         for (i in 0 until botRowCount) {
             list.add(VialLayoutPos(topRowCount + i, botStart + i * spacing, 0.78f))
@@ -115,7 +137,6 @@ class BallSort3DScene(
         val layout = computeLayout(st.vials.size)
         if (layout.isEmpty()) return null
 
-        // Intersect ray at mid-tube plane AND upper plane, find closest vial axis
         val hitMid = camera.unprojectToHorizontalPlane(sx, sy, planeY = 0.88f)
         val hitBase = camera.unprojectToHorizontalPlane(sx, sy, planeY = 0.12f)
         val candidates = listOfNotNull(hitMid, hitBase)
@@ -141,11 +162,53 @@ class BallSort3DScene(
 
         val st = renderState
         val layout = computeLayout(st.vials.size)
+        if (st.vials.size != lastVialCount) {
+            lastVialCount = st.vials.size
+            previouslyCompleteVials.clear()
+        }
+
+        // Emit sparkle fountain when a vial newly completes
+        layout.forEach { pos ->
+            val vial = st.vials[pos.index]
+            if (BallSortGenerator.isVialComplete(vial)) {
+                if (previouslyCompleteVials.add(pos.index)) {
+                    val (r, g, b) = vial.first().rgb
+                    repeat(12) {
+                        particles.add(
+                            BallSortSpark(
+                                x = pos.wx,
+                                y = TUBE_HEIGHT + 0.08f,
+                                z = pos.wz,
+                                vx = (Random.nextFloat() - 0.5f) * 2.2f,
+                                vy = Random.nextFloat() * 2.5f + 0.8f,
+                                vz = (Random.nextFloat() - 0.5f) * 2.2f,
+                                r = r, g = g, b = b,
+                                life = 0.58f
+                            )
+                        )
+                    }
+                }
+            } else {
+                previouslyCompleteVials.remove(pos.index)
+            }
+        }
+
         val vp = camera.viewProjMatrix
-        shader.use(camera.cameraPos)
+        shader.use(camera.cameraPos, quality.enableReflections)
 
         val (fr, fg, fb) = boardTheme.frameColorRgb
         val (ar, ag, ab) = boardTheme.accentColorRgb
+
+        // 0. Expansive lit 3D studio tabletop stage beneath the rack
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, 0f, -0.28f, 0f)
+        studioStageMesh?.let {
+            shader.drawMesh(
+                it, model, vp,
+                0.09f, 0.13f, 0.24f,
+                metallic = 0.10f, roughness = 0.54f, clearcoat = 0.35f, patternType = 2
+            )
+        }
 
         // 1. Opaque Laboratory Rack Pedestal
         Matrix.setIdentityM(model, 0)
@@ -210,7 +273,7 @@ class BallSort3DScene(
                 } else {
                     slotCenterY(slotIdx)
                 }
-                drawBall(pos.wx, y, pos.wz, color.rgb, highlight = isTopSelected, vp = vp)
+                drawBall(pos.wx, y, pos.wz, color.rgb, highlight = isTopSelected, spinDeg = 0f, vp = vp)
             }
         }
 
@@ -228,7 +291,7 @@ class BallSort3DScene(
                 val linearY = startY + (endY - startY) * t
                 val arcLift = sin(t * PI.toFloat()) * (arcPeak - startY * 0.5f)
                 val by = (linearY + arcLift * 0.55f).coerceAtLeast(endY)
-                drawBall(bx, by, bz, anim.color.rgb, highlight = true, vp = vp)
+                drawBall(bx, by, bz, anim.color.rgb, highlight = true, spinDeg = t * 360f, vp = vp)
             }
         }
 
@@ -271,16 +334,47 @@ class BallSort3DScene(
                 )
             }
 
-            // Frosted rim collar highlight at mouth
+            // Frosted torus rim lip highlight at mouth
             Matrix.setIdentityM(model, 0)
-            Matrix.translateM(model, 0, pos.wx, TUBE_HEIGHT + 0.01f, pos.wz)
+            Matrix.translateM(model, 0, pos.wx, TUBE_HEIGHT + 0.03f, pos.wz)
             rimCollarMesh?.let {
                 shader.drawMesh(
                     it, model, vp,
                     gr, gg, gb,
-                    metallic = 0.55f, roughness = 0.16f, clearcoat = 0.9f,
-                    alpha = 0.55f, glassMode = true
+                    metallic = 0.55f, roughness = 0.16f, clearcoat = 0.92f,
+                    alpha = 0.62f, glassMode = true
                 )
+            }
+        }
+
+        // 5. Vial-complete sparkle fountain
+        if (particles.isNotEmpty()) {
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
+            val iter = particles.iterator()
+            while (iter.hasNext()) {
+                val p = iter.next()
+                p.life -= dtSeconds
+                if (p.life <= 0f) {
+                    iter.remove()
+                    continue
+                }
+                p.x += p.vx * dtSeconds
+                p.y = (p.y + p.vy * dtSeconds).coerceAtLeast(0.05f)
+                p.z += p.vz * dtSeconds
+                p.vy -= 4.8f * dtSeconds
+
+                Matrix.setIdentityM(model, 0)
+                Matrix.translateM(model, 0, p.x, p.y, p.z)
+                val sc = (p.life / 0.58f).coerceIn(0.2f, 1.2f)
+                Matrix.scaleM(model, 0, sc, sc, sc)
+                sparkMesh?.let {
+                    shader.drawMesh(
+                        it, model, vp,
+                        p.r, p.g, p.b,
+                        alpha = sc, textureId = glowTexId, unlitSprite = true,
+                        emissiveR = p.r, emissiveG = p.g, emissiveB = p.b
+                    )
+                }
             }
         }
 
@@ -295,17 +389,19 @@ class BallSort3DScene(
         wz: Float,
         rgb: Triple<Float, Float, Float>,
         highlight: Boolean,
+        spinDeg: Float,
         vp: FloatArray
     ) {
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, wx, wy, wz)
+        if (spinDeg != 0f) Matrix.rotateM(model, 0, spinDeg, 0.3f, 1f, 0.2f)
         if (highlight) Matrix.scaleM(model, 0, 1.08f, 1.08f, 1.08f)
         ballMesh?.let {
             shader.drawMesh(
                 it, model, vp,
                 rgb.first, rgb.second, rgb.third,
                 metallic = 0.12f,
-                roughness = 0.14f,
+                roughness = 0.13f,
                 clearcoat = 0.96f,
                 emissiveR = if (highlight) rgb.first * 0.28f else rgb.first * 0.08f,
                 emissiveG = if (highlight) rgb.second * 0.28f else rgb.second * 0.08f,
@@ -315,14 +411,18 @@ class BallSort3DScene(
     }
 
     override fun onRelease() {
+        studioStageMesh?.release()
         rackMesh?.release()
         socketRingMesh?.release()
         ballMesh?.release()
         glassTubeMesh?.release()
         shadowMesh?.release()
         rimCollarMesh?.release()
+        sparkMesh?.release()
         if (shadowTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(shadowTexId), 0)
+        if (glowTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(glowTexId), 0)
         shadowTexId = 0
+        glowTexId = 0
         shader.release()
     }
 }

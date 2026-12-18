@@ -27,8 +27,9 @@ data class CarromUiState(
     val strikerPos: Float = 500f,
     val shotPowerPct: Float = 0.72f,
     val isShooting: Boolean = false,
-    val team1Score: Int = 0, // Player 1 or Team White
-    val team2Score: Int = 0, // Player 2 or Team Black
+    val team1Score: Int = 0, // Player 1 or Team Ivory
+    val team2Score: Int = 0, // Player 2 or Team Onyx
+    val seatScores: Map<Int, Int> = emptyMap(),
     val queenOwnerTeam: Int? = null,
     val queenPendingTeam: Int? = null,
     val statusText: String = "Slide striker & pull back or tap Shoot!",
@@ -36,23 +37,51 @@ data class CarromUiState(
     val matchStartMs: Long = System.currentTimeMillis(),
     val matchRecorded: Boolean = false,
     val sparkEvents: List<Pair<Float, Float>> = emptyList(),
-    val turnCount: Int = 0
+    val turnCount: Int = 0,
+    val matchNonce: Long = 0L,
+    val turnNonce: Long = 0L
 ) {
+    val activeSeats: List<CarromSeatConfig>
+        get() = matchConfig.activeSeats
+
     val activeSeat: CarromSeatConfig
-        get() = matchConfig.seats[currentSeatIndex % matchConfig.seats.size]
+        get() = activeSeats[currentSeatIndex % activeSeats.size]
 
     val mode: CarromMode get() = matchConfig.mode
-    val p1Name: String get() = if (matchConfig.mode.isTeamDoubles) "Team Ivory (${matchConfig.seats[0].name})" else matchConfig.seats.getOrNull(0)?.name ?: "Player 1"
-    val p2Name: String get() = if (matchConfig.mode.isTeamDoubles) "Team Onyx (${matchConfig.seats[1].name})" else matchConfig.seats.getOrNull(1)?.name ?: "Player 2"
-    val isHumanTurn: Boolean get() = activeSeat.isHuman
+
+    val p1Name: String
+        get() {
+            val t1 = activeSeats.filter { it.team == 1 }
+            return when {
+                t1.isEmpty() -> "Team Ivory"
+                t1.size > 1 -> "Team Ivory (${t1.first().name})"
+                else -> t1.first().name
+            }
+        }
+
+    val p2Name: String
+        get() {
+            val t2 = activeSeats.filter { it.team == 2 }
+            return when {
+                t2.isEmpty() -> "Team Onyx"
+                t2.size > 1 -> "Team Onyx (${t2.first().name})"
+                else -> t2.first().name
+            }
+        }
+
+    val isHumanTurn: Boolean get() = activeSeat.effectiveIsHuman
     val strikerCoords: Pair<Float, Float> get() = CarromPhysics.strikerCoordsFor(activeSeat.side, strikerPos)
 }
 
 class CarromViewModel : ViewModel() {
-    private val _state = MutableStateFlow(CarromUiState())
+    private var matchCounter: Long = 1L
+    private var scheduledAiKey: Long = -1L
+
+    private val _state = MutableStateFlow(CarromUiState(matchNonce = 1L))
     val state: StateFlow<CarromUiState> = _state.asStateFlow()
 
     private var simJob: Job? = null
+    private var aiJob: Job? = null
 
     fun startNewGame(
         mode: CarromMode = _state.value.mode,
@@ -61,22 +90,98 @@ class CarromViewModel : ViewModel() {
         startCustomGame(CarromMatchConfig.fromMode(mode, difficulty))
     }
 
+    fun startManualPlayers(count: Int, difficulty: AiDifficulty = _state.value.matchConfig.difficulty) {
+        val clamped = count.coerceIn(2, 4)
+        val cfg = when (clamped) {
+            2 -> CarromMatchConfig.fromMode(CarromMode.PASS_AND_PLAY, difficulty)
+            3 -> CarromMatchConfig.customPlayers(
+                seats = listOf(
+                    CarromSeatConfig(1, "Player 1", true, 1, CarromBaselineSide.BOTTOM, CarromControlType.HUMAN, com.example.data.AvatarIcon.CROWN, CarromSeatColor.CYAN),
+                    CarromSeatConfig(2, "Player 2", true, 2, CarromBaselineSide.RIGHT, CarromControlType.HUMAN, com.example.data.AvatarIcon.DIAMOND, CarromSeatColor.ROSE),
+                    CarromSeatConfig(3, "Player 3", true, 1, CarromBaselineSide.TOP, CarromControlType.HUMAN, com.example.data.AvatarIcon.STAR, CarromSeatColor.EMERALD),
+                    CarromSeatConfig(4, "Player 4", false, 2, CarromBaselineSide.LEFT, CarromControlType.DISABLED, com.example.data.AvatarIcon.TROPHY, CarromSeatColor.GOLD)
+                ),
+                difficulty = difficulty
+            )
+            else -> CarromMatchConfig.fromMode(CarromMode.DOUBLES_4P, difficulty)
+        }
+        startCustomGame(cfg)
+    }
+
     fun startCustomGame(config: CarromMatchConfig) {
         simJob?.cancel()
+        aiJob?.cancel()
+        scheduledAiKey = -1L
+        val active = config.activeSeats
+        val sanitized = if (active.size >= 2) config else CarromMatchConfig.fromMode(CarromMode.PASS_AND_PLAY, config.difficulty)
         val pieces = CarromPhysics.createInitialPieces()
-        val firstSeat = config.seats.first()
+        val firstSeat = sanitized.activeSeats.first()
         val (sx, sy) = CarromPhysics.strikerCoordsFor(firstSeat.side, 500f)
         val positioned = pieces.map {
             if (it.type == CoinType.STRIKER) it.copy(x = sx, y = sy, pocketed = false) else it
         }
         _state.value = CarromUiState(
-            matchConfig = config,
+            matchConfig = sanitized,
             pieces = positioned,
             currentSeatIndex = 0,
             strikerPos = 500f,
+            seatScores = sanitized.activeSeats.associate { it.seatNumber to 0 },
             statusText = "${firstSeat.name}'s turn — Slide striker & pull back to shoot!",
-            matchStartMs = System.currentTimeMillis()
+            matchStartMs = System.currentTimeMillis(),
+            matchNonce = ++matchCounter,
+            turnNonce = 0L
         )
+    }
+
+    fun triggerAiTurnIfNeeded(
+        soundFx: SoundFxManager,
+        onMatchFinished: (score: Long, outcome: MatchOutcome, durationSec: Long) -> Unit
+    ) {
+        val s = _state.value
+        if (s.winnerTeam != null || s.isHumanTurn || s.isShooting) return
+        val key = s.matchNonce * 100_000L + s.turnNonce
+        if (scheduledAiKey == key) return
+        scheduledAiKey = key
+        scheduleAiShot(key, soundFx, onMatchFinished)
+    }
+
+    private fun scheduleAiShot(
+        key: Long,
+        soundFx: SoundFxManager,
+        onMatchFinished: (score: Long, outcome: MatchOutcome, durationSec: Long) -> Unit
+    ) {
+        aiJob = viewModelScope.launch {
+            delay(520L)
+            val current = _state.value
+            val currentKey = current.matchNonce * 100_000L + current.turnNonce
+            // Strictly prevent AI from ever taking a human player's shot
+            if (current.isHumanTurn || current.winnerTeam != null || current.isShooting || currentKey != key) return@launch
+            val nextSeat = current.activeSeat
+            val preferred = if (current.mode != CarromMode.FREESTYLE_AI) {
+                if (nextSeat.team == 1) CoinType.WHITE else CoinType.BLACK
+            } else null
+            val (aiPos, aiVx, aiVy) = CarromPhysics.chooseAiShot(
+                pieces = current.pieces,
+                side = nextSeat.side,
+                difficulty = current.matchConfig.difficulty,
+                preferredCoinType = preferred
+            )
+            val (ax, ay) = CarromPhysics.strikerCoordsFor(nextSeat.side, aiPos)
+            _state.update { st ->
+                st.copy(
+                    strikerPos = aiPos,
+                    pieces = st.pieces.map { p ->
+                        if (p.type == CoinType.STRIKER) p.copy(x = ax, y = ay, pocketed = false) else p
+                    }
+                )
+            }
+            delay(240L)
+            val latest = _state.value
+            val latestKey = latest.matchNonce * 100_000L + latest.turnNonce
+            if (!latest.isHumanTurn && latest.winnerTeam == null && !latest.isShooting && latestKey == key) {
+                launchShot(aiVx, aiVy, soundFx, onMatchFinished)
+            }
+        }
     }
 
     fun setStrikerPos(newPos: Float) {
@@ -107,6 +212,7 @@ class CarromViewModel : ViewModel() {
         onMatchFinished: (score: Long, outcome: MatchOutcome, durationSec: Long) -> Unit
     ) {
         val s = _state.value
+        if (!s.isHumanTurn) return
         val (sx, sy) = s.strikerCoords
         val dx = aimX - sx
         val dy = aimY - sy
@@ -188,7 +294,7 @@ class CarromViewModel : ViewModel() {
         }
     }
 
-    private suspend fun resolveShotOutcome(
+    private fun resolveShotOutcome(
         seat: CarromSeatConfig,
         pocketed: List<CoinType>,
         soundFx: SoundFxManager,
@@ -201,6 +307,7 @@ class CarromViewModel : ViewModel() {
 
         var t1Score = s.team1Score
         var t2Score = s.team2Score
+        val updatedSeatScores = s.seatScores.toMutableMap()
         var queenOwner = s.queenOwnerTeam
         var queenPending = s.queenPendingTeam
         var updatedPieces = s.pieces
@@ -208,8 +315,8 @@ class CarromViewModel : ViewModel() {
         var statusNote: String
 
         if (strikerPocketed) {
-            // Foul: deduct 10 points AND return 1 previously pocketed coin to center!
             if (team == 1) t1Score = (t1Score - 10).coerceAtLeast(0) else t2Score = (t2Score - 10).coerceAtLeast(0)
+            updatedSeatScores[seat.seatNumber] = ((updatedSeatScores[seat.seatNumber] ?: 0) - 10).coerceAtLeast(0)
             if (queenPending == team) {
                 updatedPieces = returnCoinToCenter(updatedPieces, CoinType.QUEEN)
                 queenPending = null
@@ -244,9 +351,11 @@ class CarromViewModel : ViewModel() {
                 val oppCount = nonStrikerCoins.count { it == oppColor }
                 t1Score += if (team == 1) ownCount * 10 else oppCount * 10
                 t2Score += if (team == 2) ownCount * 10 else oppCount * 10
+                updatedSeatScores[seat.seatNumber] = (updatedSeatScores[seat.seatNumber] ?: 0) + ownCount * 10
                 keepTurn = ownCount > 0 || nonStrikerCoins.contains(CoinType.QUEEN)
             } else {
                 if (team == 1) t1Score += earnedPoints else t2Score += earnedPoints
+                updatedSeatScores[seat.seatNumber] = (updatedSeatScores[seat.seatNumber] ?: 0) + earnedPoints
                 keepTurn = nonStrikerCoins.isNotEmpty()
             }
 
@@ -258,6 +367,7 @@ class CarromViewModel : ViewModel() {
                     queenOwner = team
                     queenPending = null
                     if (team == 1) t1Score += 50 else t2Score += 50
+                    updatedSeatScores[seat.seatNumber] = (updatedSeatScores[seat.seatNumber] ?: 0) + 50
                     statusNote = "Queen covered! +50 bonus!"
                     keepTurn = true
                 } else {
@@ -271,6 +381,7 @@ class CarromViewModel : ViewModel() {
                     queenOwner = team
                     queenPending = null
                     if (team == 1) t1Score += 50 else t2Score += 50
+                    updatedSeatScores[seat.seatNumber] = (updatedSeatScores[seat.seatNumber] ?: 0) + 50
                     statusNote = "Queen pocketed & covered! +50 pts!"
                     keepTurn = true
                 } else {
@@ -303,12 +414,16 @@ class CarromViewModel : ViewModel() {
             }
             val durationSec = ((System.currentTimeMillis() - s.matchStartMs) / 1000L).coerceAtLeast(1L)
             val winnerLabel = if (winnerTeam == 1) s.p1Name else s.p2Name
+            val humanWon = s.activeSeats.any { it.effectiveIsHuman && it.team == winnerTeam }
+            val recordedScore = if (s.activeSeats.any { it.effectiveIsHuman && it.team == 1 }) t1Score else t2Score
+
             _state.update {
                 it.copy(
                     pieces = updatedPieces,
                     isShooting = false,
                     team1Score = t1Score,
                     team2Score = t2Score,
+                    seatScores = updatedSeatScores,
                     queenOwnerTeam = queenOwner,
                     queenPendingTeam = null,
                     winnerTeam = winnerTeam,
@@ -318,14 +433,15 @@ class CarromViewModel : ViewModel() {
                 )
             }
             if (!s.matchRecorded) {
-                val outcome = if (winnerTeam == 1) MatchOutcome.WIN else MatchOutcome.LOSS
-                onMatchFinished(t1Score.toLong(), outcome, durationSec)
+                val outcome = if (humanWon) MatchOutcome.WIN else MatchOutcome.LOSS
+                onMatchFinished(recordedScore.toLong(), outcome, durationSec)
             }
             return
         }
 
-        val nextIdx = if (keepTurn) s.currentSeatIndex else (s.currentSeatIndex + 1) % s.matchConfig.seats.size
-        val nextSeat = s.matchConfig.seats[nextIdx]
+        val active = s.activeSeats
+        val nextIdx = if (keepTurn) (s.currentSeatIndex % active.size) else (s.currentSeatIndex + 1) % active.size
+        val nextSeat = active[nextIdx]
         val safePos = CarromPhysics.findNearestClearBaselinePos(updatedPieces, nextSeat.side, 500f)
         val (nx, ny) = CarromPhysics.strikerCoordsFor(nextSeat.side, safePos)
         val resetPieces = updatedPieces.map { p ->
@@ -341,36 +457,16 @@ class CarromViewModel : ViewModel() {
                 isShooting = false,
                 team1Score = t1Score,
                 team2Score = t2Score,
+                seatScores = updatedSeatScores,
                 queenOwnerTeam = queenOwner,
                 queenPendingTeam = queenPending,
                 sparkEvents = emptyList(),
+                turnNonce = it.turnNonce + 1L,
                 statusText = "$statusNote (${nextSeat.name}'s turn)"
             )
         }
 
-        if (!_state.value.isHumanTurn) {
-            delay(540L)
-            val preferred = if (s.mode != CarromMode.FREESTYLE_AI) {
-                if (nextSeat.team == 1) CoinType.WHITE else CoinType.BLACK
-            } else null
-            val (aiPos, aiVx, aiVy) = CarromPhysics.chooseAiShot(
-                pieces = _state.value.pieces,
-                side = nextSeat.side,
-                difficulty = s.matchConfig.difficulty,
-                preferredCoinType = preferred
-            )
-            val (ax, ay) = CarromPhysics.strikerCoordsFor(nextSeat.side, aiPos)
-            _state.update { st ->
-                st.copy(
-                    strikerPos = aiPos,
-                    pieces = st.pieces.map { p ->
-                        if (p.type == CoinType.STRIKER) p.copy(x = ax, y = ay, pocketed = false) else p
-                    }
-                )
-            }
-            delay(260L)
-            launchShot(aiVx, aiVy, soundFx, onMatchFinished)
-        }
+        triggerAiTurnIfNeeded(soundFx, onMatchFinished)
     }
 
     private fun returnCoinToCenter(pieces: List<CarromPiece>, type: CoinType): List<CarromPiece> {
@@ -387,6 +483,7 @@ class CarromViewModel : ViewModel() {
         if (s.winnerTeam != null || s.turnCount == 0 || s.isShooting) return null
         val root = JSONObject().apply {
             put("mode", s.mode.name)
+            put("title", s.matchConfig.title)
             put("diff", s.matchConfig.difficulty.id)
             put("seatIdx", s.currentSeatIndex)
             put("t1", s.team1Score)
@@ -399,7 +496,12 @@ class CarromViewModel : ViewModel() {
                     put(JSONObject().apply {
                         put("s", seat.seatNumber)
                         put("n", seat.name)
-                        put("h", seat.isHuman)
+                        put("h", seat.effectiveIsHuman)
+                        put("ctrl", seat.control.name)
+                        put("tm", seat.team)
+                        put("sd", seat.side.name)
+                        put("av", seat.avatar.id)
+                        put("col", seat.seatColor.id)
                     })
                 }
             })
@@ -417,7 +519,7 @@ class CarromViewModel : ViewModel() {
         }
         return MatchRecoverySnapshot(
             gameKey = GameKey.CARROM,
-            modeLabel = s.mode.label,
+            modeLabel = s.matchConfig.title,
             summary = "Score ${s.team1Score} - ${s.team2Score} • ${s.activeSeat.name}",
             payloadJson = root.toString(),
             savedAtMs = System.currentTimeMillis()
@@ -429,16 +531,41 @@ class CarromViewModel : ViewModel() {
             val obj = JSONObject(snapshot.payloadJson)
             val mode = CarromMode.valueOf(obj.getString("mode"))
             val diff = AiDifficulty.fromId(obj.optString("diff", "normal"))
-            val names = mutableMapOf<Int, String>()
-            val humans = mutableMapOf<Int, Boolean>()
             val seatArr = obj.getJSONArray("seats")
+            val restoredSeats = mutableListOf<CarromSeatConfig>()
             for (i in 0 until seatArr.length()) {
                 val item = seatArr.getJSONObject(i)
                 val sn = item.getInt("s")
-                names[sn] = item.getString("n")
-                humans[sn] = item.getBoolean("h")
+                val fallbackHuman = item.optBoolean("h", true)
+                val ctrlName = item.optString("ctrl", if (fallbackHuman) "HUMAN" else "AI")
+                val ctrl = runCatching { CarromControlType.valueOf(ctrlName) }.getOrDefault(CarromControlType.HUMAN)
+                val sideFallback = when (sn) {
+                    1 -> CarromBaselineSide.BOTTOM
+                    2 -> if (seatArr.length() == 2) CarromBaselineSide.TOP else CarromBaselineSide.RIGHT
+                    3 -> CarromBaselineSide.TOP
+                    else -> CarromBaselineSide.LEFT
+                }
+                val side = runCatching { CarromBaselineSide.valueOf(item.optString("sd", sideFallback.name)) }.getOrDefault(sideFallback)
+                val team = item.optInt("tm", if (sn % 2 == 1) 1 else 2)
+                restoredSeats.add(
+                    CarromSeatConfig(
+                        seatNumber = sn,
+                        name = item.getString("n"),
+                        isHuman = ctrl == CarromControlType.HUMAN,
+                        team = team,
+                        side = side,
+                        control = ctrl,
+                        avatar = com.example.data.AvatarIcon.fromId(item.optString("av", "bolt")),
+                        seatColor = CarromSeatColor.fromId(item.optString("col", "cyan"))
+                    )
+                )
             }
-            val config = CarromMatchConfig.fromMode(mode, diff, names, humans)
+            val config = CarromMatchConfig(
+                mode = mode,
+                difficulty = diff,
+                seats = restoredSeats,
+                title = obj.optString("title", mode.label)
+            )
             val pArr = obj.getJSONArray("pieces")
             val pieces = (0 until pArr.length()).map { i ->
                 val item = pArr.getJSONObject(i)
@@ -450,19 +577,34 @@ class CarromViewModel : ViewModel() {
                     pocketed = item.optBoolean("k", false)
                 )
             }
-            val seatIdx = obj.optInt("seatIdx", 0)
+            val active = config.activeSeats
+            val seatIdx = obj.optInt("seatIdx", 0) % active.size
+            val nextSeat = active[seatIdx]
+            val safePos = CarromPhysics.findNearestClearBaselinePos(pieces, nextSeat.side, 500f)
+            val (nx, ny) = CarromPhysics.strikerCoordsFor(nextSeat.side, safePos)
+            val fixedPieces = pieces.map { p ->
+                if (p.type == CoinType.STRIKER) p.copy(x = nx, y = ny, vx = 0f, vy = 0f, pocketed = false)
+                else p
+            }
             val qo = obj.optInt("qo", 0)
             val qp = obj.optInt("qp", 0)
+            simJob?.cancel()
+            aiJob?.cancel()
+            scheduledAiKey = -1L
             _state.value = CarromUiState(
                 matchConfig = config,
-                pieces = pieces,
+                pieces = fixedPieces,
                 currentSeatIndex = seatIdx,
+                strikerPos = safePos,
                 team1Score = obj.optInt("t1", 0),
                 team2Score = obj.optInt("t2", 0),
+                seatScores = active.associate { it.seatNumber to 0 },
                 queenOwnerTeam = if (qo in 1..2) qo else null,
                 queenPendingTeam = if (qp in 1..2) qp else null,
                 turnCount = obj.optInt("turns", 1),
-                statusText = "Match recovered — ${config.seats[seatIdx % config.seats.size].name}'s turn"
+                statusText = "Match recovered — ${nextSeat.name}'s turn",
+                matchNonce = ++matchCounter,
+                turnNonce = 1L
             )
             true
         }.getOrDefault(false)
@@ -471,5 +613,6 @@ class CarromViewModel : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         simJob?.cancel()
+        aiJob?.cancel()
     }
 }

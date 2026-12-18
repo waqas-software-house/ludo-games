@@ -12,8 +12,8 @@ import com.example.engine3d.MeshFactory
 import com.example.engine3d.PbrShaderProgram
 import com.example.engine3d.TextureFactory
 import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -49,7 +49,7 @@ private data class BubbleParticle(
 class Bubble3DScene(
     val camera: Camera3DController = Camera3DController(
         initialPreset = CameraPreset.CINEMATIC_3D,
-        baseDistance = 9.0f,
+        baseDistance = 8.1f,
         targetY = 0f
     )
 ) : ArcadeSceneRenderer {
@@ -59,6 +59,7 @@ class Bubble3DScene(
     @Volatile
     var renderState: Bubble3DRenderState = Bubble3DRenderState()
 
+    private var studioStageMesh: GpuMesh? = null
     private var floorMesh: GpuMesh? = null
     private var frameMesh: GpuMesh? = null
     private var sideRailMesh: GpuMesh? = null
@@ -68,6 +69,8 @@ class Bubble3DScene(
     private var shadowMesh: GpuMesh? = null
     private var cannonBaseMesh: GpuMesh? = null
     private var cannonBarrelMesh: GpuMesh? = null
+    private var muzzleCollarMesh: GpuMesh? = null
+    private var launcherRingMesh: GpuMesh? = null
     private var aimBeadMesh: GpuMesh? = null
     private var haloRingMesh: GpuMesh? = null
     private var sparkMesh: GpuMesh? = null
@@ -88,6 +91,7 @@ class Bubble3DScene(
     override fun onSurfaceCreated(quality: GraphicsQuality, boardTheme: BoardTheme) {
         shader.compileIfNeeded()
         val segs = quality.sphereSegments
+        studioStageMesh = MeshFactory.createPlane(24f, 24f)
         floorMesh = MeshFactory.createPlane(WORLD_W, WORLD_D)
         frameMesh = MeshFactory.createChamferedBlock(WORLD_W + 0.44f, 0.32f, WORLD_D + 0.44f, 0.08f)
         sideRailMesh = MeshFactory.createChamferedBlock(0.18f, 0.34f, WORLD_D + 0.36f, 0.04f)
@@ -97,8 +101,10 @@ class Bubble3DScene(
         shadowMesh = MeshFactory.createPlane(BUBBLE_WORLD_R * 2.5f, BUBBLE_WORLD_R * 2.5f)
         cannonBaseMesh = MeshFactory.createCylinder(0.32f, 0.38f, 0.22f, segs)
         cannonBarrelMesh = MeshFactory.createCylinder(0.12f, 0.14f, 0.56f, segs)
+        muzzleCollarMesh = MeshFactory.createTorusRing(0.14f, 0.026f, segs, 10)
+        launcherRingMesh = MeshFactory.createTorusRing(0.41f, 0.028f, segs, 10)
         aimBeadMesh = MeshFactory.createSphere(0.042f, 10, 14)
-        haloRingMesh = MeshFactory.createCylinder(BUBBLE_WORLD_R * 1.24f, BUBBLE_WORLD_R * 1.24f, 0.04f, segs)
+        haloRingMesh = MeshFactory.createTorusRing(BUBBLE_WORLD_R * 1.24f, 0.024f, segs, 10)
         sparkMesh = MeshFactory.createPlane(0.18f, 0.18f)
 
         shadowTexId = TextureFactory.createSoftShadowTexture()
@@ -151,10 +157,21 @@ class Bubble3DScene(
         }
 
         val vp = camera.viewProjMatrix
-        shader.use(camera.cameraPos)
+        shader.use(camera.cameraPos, quality.enableReflections)
 
         val (fr, fg, fb) = boardTheme.frameColorRgb
         val (ar, ag, ab) = boardTheme.accentColorRgb
+
+        // Expansive lit 3D studio tabletop stage beneath the arcade deck
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, 0f, -0.35f, 0f)
+        studioStageMesh?.let {
+            shader.drawMesh(
+                it, model, vp,
+                0.08f, 0.12f, 0.23f,
+                metallic = 0.10f, roughness = 0.54f, clearcoat = 0.35f, patternType = 2
+            )
+        }
 
         // Beveled 3D outer cabinet chassis
         Matrix.setIdentityM(model, 0)
@@ -182,13 +199,13 @@ class Bubble3DScene(
             Matrix.setIdentityM(model, 0)
             Matrix.translateM(model, 0, rx, 0.15f, 0f)
             sideRailMesh?.let {
-                shader.drawMesh(it, model, vp, ar, ag, ab, metallic = 0.72f, roughness = 0.22f, clearcoat = 0.7f)
+                shader.drawMesh(it, model, vp, ar, ag, ab, metallic = 0.75f, roughness = 0.20f, clearcoat = 0.74f)
             }
         }
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, 0f, 0.15f, -(WORLD_D * 0.5f + 0.11f))
         topRailMesh?.let {
-            shader.drawMesh(it, model, vp, ar, ag, ab, metallic = 0.72f, roughness = 0.22f, clearcoat = 0.7f)
+            shader.drawMesh(it, model, vp, ar, ag, ab, metallic = 0.75f, roughness = 0.20f, clearcoat = 0.74f)
         }
 
         // Glowing crimson danger threshold line
@@ -199,7 +216,7 @@ class Bubble3DScene(
             shader.drawMesh(it, model, vp, 0.94f, 0.25f, 0.36f, emissiveR = 0.55f, emissiveG = 0.06f, emissiveB = 0.12f)
         }
 
-        // Projected 3D aiming guide beads
+        // Projected 3D aiming guide beads with breathing scale
         if (st.flyingBubble == null && !st.gameOver && !st.levelCleared) {
             val isLaser = st.activePowerUp == BubblePowerUp.LASER
             val pathPts = BubbleGeometry.computeAimPath(st.aimAngleRad, st.grid, penetrate = isLaser)
@@ -212,21 +229,23 @@ class Bubble3DScene(
             for (i in 0 until pathPts.size - 1) {
                 val (ax0, ay0) = pathPts[i]
                 val (ax1, ay1) = pathPts[i + 1]
-                val segDist = kotlin.math.hypot(ax1 - ax0, ay1 - ay0)
+                val segDist = hypot(ax1 - ax0, ay1 - ay0)
                 val dots = (segDist / 52f).toInt().coerceIn(2, 24)
                 for (d in 1..dots) {
                     val t = d.toFloat() / dots
                     val (wx, wz) = arenaToWorld(ax0 + (ax1 - ax0) * t, ay0 + (ay1 - ay0) * t)
+                    val pulse = 1.0f + sin(animClock * 7f - d * 0.6f) * 0.18f
+                    val baseScale = if (isLaser) 1.35f * pulse else pulse
                     Matrix.setIdentityM(model, 0)
                     Matrix.translateM(model, 0, wx, BUBBLE_WORLD_R * 0.72f, wz)
-                    if (isLaser) Matrix.scaleM(model, 0, 1.35f, 1.35f, 1.35f)
+                    Matrix.scaleM(model, 0, baseScale, baseScale, baseScale)
                     aimBeadMesh?.let {
                         shader.drawMesh(
                             it, model, vp,
                             beadCol.first, beadCol.second, beadCol.third,
-                            emissiveR = beadCol.first * 0.8f,
-                            emissiveG = beadCol.second * 0.8f,
-                            emissiveB = beadCol.third * 0.8f
+                            emissiveR = beadCol.first * 0.85f,
+                            emissiveG = beadCol.second * 0.85f,
+                            emissiveB = beadCol.third * 0.85f
                         )
                     }
                 }
@@ -247,30 +266,61 @@ class Bubble3DScene(
             drawBubbleOrb(wx, BUBBLE_WORLD_R + 0.04f, wz, orbRgb, fb.powerUp, vp, quality.enableShadows)
         }
 
-        // Rotating 3D Cannon Pedestal + Barrel + Chambered Orb
+        // Rotating 3D Cannon Pedestal + Glowing Ring + Barrel + Muzzle Collar + Chambered Orb
         val (lx, lz) = arenaToWorld(BubbleGeometry.LAUNCHER_X, BubbleGeometry.LAUNCHER_Y)
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, lx, 0.11f, lz)
-        cannonBaseMesh?.let {
-            shader.drawMesh(it, model, vp, 0.22f, 0.28f, 0.40f, metallic = 0.75f, roughness = 0.24f, clearcoat = 0.65f)
-        }
-
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, lx, 0.18f, lz)
-        val aimDeg = -(st.aimAngleRad * 180f / PI.toFloat())
-        Matrix.rotateM(model, 0, aimDeg, 0f, 1f, 0f)
-        Matrix.translateM(model, 0, 0f, 0f, -0.26f)
-        Matrix.rotateM(model, 0, 90f, 1f, 0f, 0f)
-        cannonBarrelMesh?.let {
-            shader.drawMesh(it, model, vp, ar, ag, ab, metallic = 0.82f, roughness = 0.18f, clearcoat = 0.8f)
-        }
-
         val chamberCol = when (st.activePowerUp) {
             BubblePowerUp.BOMB -> Triple(0.16f, 0.14f, 0.16f)
             BubblePowerUp.RAINBOW -> prismColor(animClock * 2f)
             BubblePowerUp.LASER -> Triple(0.10f, 0.90f, 1.0f)
             BubblePowerUp.NONE -> st.currentBubble.rgb
         }
+
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, lx, 0.11f, lz)
+        cannonBaseMesh?.let {
+            shader.drawMesh(it, model, vp, 0.22f, 0.28f, 0.40f, metallic = 0.78f, roughness = 0.22f, clearcoat = 0.70f)
+        }
+
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, lx, 0.025f, lz)
+        launcherRingMesh?.let {
+            shader.drawMesh(
+                it, model, vp,
+                chamberCol.first, chamberCol.second, chamberCol.third,
+                metallic = 0.6f, roughness = 0.18f,
+                emissiveR = chamberCol.first * 0.45f,
+                emissiveG = chamberCol.second * 0.45f,
+                emissiveB = chamberCol.third * 0.45f
+            )
+        }
+
+        val aimDeg = -(st.aimAngleRad * 180f / PI.toFloat())
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, lx, 0.18f, lz)
+        Matrix.rotateM(model, 0, aimDeg, 0f, 1f, 0f)
+        Matrix.translateM(model, 0, 0f, 0f, -0.26f)
+        Matrix.rotateM(model, 0, 90f, 1f, 0f, 0f)
+        cannonBarrelMesh?.let {
+            shader.drawMesh(it, model, vp, ar, ag, ab, metallic = 0.84f, roughness = 0.16f, clearcoat = 0.84f)
+        }
+
+        // Muzzle collar torus at tip of barrel
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, lx, 0.18f, lz)
+        Matrix.rotateM(model, 0, aimDeg, 0f, 1f, 0f)
+        Matrix.translateM(model, 0, 0f, 0f, -0.54f)
+        Matrix.rotateM(model, 0, 90f, 1f, 0f, 0f)
+        muzzleCollarMesh?.let {
+            shader.drawMesh(
+                it, model, vp,
+                chamberCol.first, chamberCol.second, chamberCol.third,
+                metallic = 0.65f, roughness = 0.16f, clearcoat = 0.85f,
+                emissiveR = chamberCol.first * 0.35f,
+                emissiveG = chamberCol.second * 0.35f,
+                emissiveB = chamberCol.third * 0.35f
+            )
+        }
+
         drawBubbleOrb(lx, BUBBLE_WORLD_R + 0.12f, lz, chamberCol, st.activePowerUp, vp, quality.enableShadows)
 
         // Burst sparks
@@ -358,11 +408,11 @@ class Bubble3DScene(
                 it, model, vp,
                 rgb.first, rgb.second, rgb.third,
                 metallic = if (powerUp == BubblePowerUp.BOMB) 0.78f else 0.10f,
-                roughness = 0.12f,
-                clearcoat = 0.96f,
-                emissiveR = rgb.first * 0.18f,
-                emissiveG = rgb.second * 0.18f,
-                emissiveB = rgb.third * 0.18f
+                roughness = 0.10f,
+                clearcoat = 0.98f,
+                emissiveR = rgb.first * 0.20f,
+                emissiveG = rgb.second * 0.20f,
+                emissiveB = rgb.third * 0.20f
             )
         }
     }
@@ -375,6 +425,7 @@ class Bubble3DScene(
     }
 
     override fun onRelease() {
+        studioStageMesh?.release()
         floorMesh?.release()
         frameMesh?.release()
         sideRailMesh?.release()
@@ -384,6 +435,8 @@ class Bubble3DScene(
         shadowMesh?.release()
         cannonBaseMesh?.release()
         cannonBarrelMesh?.release()
+        muzzleCollarMesh?.release()
+        launcherRingMesh?.release()
         aimBeadMesh?.release()
         haloRingMesh?.release()
         sparkMesh?.release()

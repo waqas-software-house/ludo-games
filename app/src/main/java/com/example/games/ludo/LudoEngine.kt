@@ -75,13 +75,16 @@ enum class LudoControlType {
 data class LudoSeatConfig(
     val color: LudoColor,
     val name: String,
-    val control: LudoControlType
+    val control: LudoControlType,
+    val avatar: com.example.data.AvatarIcon = com.example.data.AvatarIcon.CROWN,
+    val team: Int = color.ordinal + 1
 )
 
 data class LudoMatchConfig(
     val title: String,
     val seats: List<LudoSeatConfig>,
-    val difficulty: AiDifficulty = AiDifficulty.NORMAL
+    val difficulty: AiDifficulty = AiDifficulty.NORMAL,
+    val teamMode: Boolean = false
 ) {
     val activeSeats: List<LudoSeatConfig>
         get() = seats.filter { it.control != LudoControlType.OFF }
@@ -92,13 +95,32 @@ data class LudoMatchConfig(
     val humanColors: Set<LudoColor>
         get() = activeSeats.filter { it.control == LudoControlType.HUMAN }.map { it.color }.toSet()
 
+    fun seatFor(color: LudoColor): LudoSeatConfig? =
+        seats.firstOrNull { it.color == color }
+
+    fun teamFor(color: LudoColor): Int =
+        seatFor(color)?.team ?: (color.ordinal + 1)
+
+    fun isAlly(a: LudoColor, b: LudoColor): Boolean =
+        teamMode && a != b && teamFor(a) == teamFor(b)
+
+    fun allyColorsFor(color: LudoColor): Set<LudoColor> =
+        if (!teamMode) emptySet()
+        else activeSeats.filter { it.color != color && it.team == teamFor(color) }.map { it.color }.toSet()
+
     fun nameFor(color: LudoColor): String =
         seats.firstOrNull { it.color == color }?.name?.trim()?.ifEmpty { color.displayName }
             ?: color.displayName
 
     companion object {
         fun fromMode(mode: LudoMode, difficulty: AiDifficulty = AiDifficulty.NORMAL): LudoMatchConfig {
-            val seats = LudoColor.entries.map { color ->
+            val defaultAvatars = listOf(
+                com.example.data.AvatarIcon.CROWN,
+                com.example.data.AvatarIcon.BOLT,
+                com.example.data.AvatarIcon.DIAMOND,
+                com.example.data.AvatarIcon.STAR
+            )
+            val seats = LudoColor.entries.mapIndexed { idx, color ->
                 val active = color in mode.activeColors
                 val control = when {
                     !active -> LudoControlType.OFF
@@ -109,7 +131,13 @@ data class LudoMatchConfig(
                     LudoControlType.AI -> "${color.displayName} AI"
                     else -> color.displayName
                 }
-                LudoSeatConfig(color = color, name = defaultName, control = control)
+                LudoSeatConfig(
+                    color = color,
+                    name = defaultName,
+                    control = control,
+                    avatar = defaultAvatars[idx % defaultAvatars.size],
+                    team = if (idx % 2 == 0) 1 else 2
+                )
             }
             return LudoMatchConfig(title = mode.label, seats = seats, difficulty = difficulty)
         }
@@ -118,7 +146,8 @@ data class LudoMatchConfig(
             count: Int,
             customNames: Map<LudoColor, String> = emptyMap(),
             customControls: Map<LudoColor, LudoControlType> = emptyMap(),
-            difficulty: AiDifficulty = AiDifficulty.NORMAL
+            difficulty: AiDifficulty = AiDifficulty.NORMAL,
+            teamMode: Boolean = false
         ): LudoMatchConfig {
             val activeOrder = when (count.coerceIn(2, 4)) {
                 2 -> setOf(LudoColor.RED, LudoColor.YELLOW)
@@ -126,7 +155,7 @@ data class LudoMatchConfig(
                 else -> LudoColor.entries.toSet()
             }
             var humanIdx = 1
-            val seats = LudoColor.entries.map { color ->
+            val seats = LudoColor.entries.mapIndexed { idx, color ->
                 val active = color in activeOrder
                 val control = customControls[color] ?: if (active) LudoControlType.HUMAN else LudoControlType.OFF
                 val label = customNames[color]?.trim()?.ifEmpty { null }
@@ -138,13 +167,16 @@ data class LudoMatchConfig(
                 LudoSeatConfig(
                     color = color,
                     name = label,
-                    control = control
+                    control = control,
+                    avatar = com.example.data.AvatarIcon.entries[idx % com.example.data.AvatarIcon.entries.size],
+                    team = if (idx % 2 == 0) 1 else 2
                 )
             }
             return LudoMatchConfig(
                 title = "${count.coerceIn(2, 4)}P Custom",
                 seats = seats,
-                difficulty = difficulty
+                difficulty = difficulty,
+                teamMode = teamMode
             )
         }
     }
@@ -212,7 +244,8 @@ object LudoBoardGeometry {
         aiColor: LudoColor,
         dice: Int,
         allTokens: List<LudoToken>,
-        difficulty: AiDifficulty = AiDifficulty.NORMAL
+        difficulty: AiDifficulty = AiDifficulty.NORMAL,
+        allyColors: Set<LudoColor> = emptySet()
     ): LudoToken? {
         val legal = allTokens.filter { it.color == aiColor && isMoveLegal(it, dice) }
         if (legal.isEmpty()) return null
@@ -220,6 +253,8 @@ object LudoBoardGeometry {
         if (difficulty == AiDifficulty.EASY && Random.nextFloat() < 0.52f) {
             return legal.random()
         }
+
+        val nonHostile = allyColors + aiColor
 
         return legal.maxByOrNull { token ->
             var score = 0
@@ -231,7 +266,7 @@ object LudoBoardGeometry {
             val targetTrack = trackIndexFor(aiColor, nextProgress)
             if (targetTrack != null) {
                 val hasEnemy = allTokens.any {
-                    it.color != aiColor &&
+                    it.color !in nonHostile &&
                         !it.isInYard &&
                         !it.isFinished &&
                         trackIndexFor(it.color, it.progress) == targetTrack
@@ -243,15 +278,13 @@ object LudoBoardGeometry {
                     score += if (difficulty == AiDifficulty.MASTER) 80 else 45
                 }
                 if (difficulty == AiDifficulty.MASTER && targetTrack !in SAFE_TRACK_INDICES) {
-                    // Check if destination puts pawn in front of an enemy within 1..6 steps
                     val targetDanger = allTokens.any { enemy ->
                         val et = trackIndexFor(enemy.color, enemy.progress)
-                        enemy.color != aiColor && et != null && ((targetTrack - et + 52) % 52) in 1..6
+                        enemy.color !in nonHostile && et != null && ((targetTrack - et + 52) % 52) in 1..6
                     }
                     if (targetDanger) score -= 55
-                    // Bonus for forming a double-stack on same cell
                     val allySameCell = allTokens.any {
-                        it.color == aiColor && it.index != token.index &&
+                        it.color in nonHostile && !(it.color == aiColor && it.index == token.index) &&
                             trackIndexFor(it.color, it.progress) == targetTrack
                     }
                     if (allySameCell) score += 45
@@ -262,7 +295,7 @@ object LudoBoardGeometry {
             if (currentTrack != null && currentTrack !in SAFE_TRACK_INDICES) {
                 val threatened = allTokens.any { enemy ->
                     val enemyTrack = trackIndexFor(enemy.color, enemy.progress)
-                    enemy.color != aiColor && enemyTrack != null &&
+                    enemy.color !in nonHostile && enemyTrack != null &&
                         ((currentTrack - enemyTrack + 52) % 52) in 1..6
                 }
                 if (threatened) score += 72

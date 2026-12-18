@@ -18,6 +18,7 @@ class PbrShaderProgram {
     private var uTexture = -1
     private var uGlassMode = -1
     private var uPattern = -1
+    private var uReflectionsEnabled = -1
 
     private val mvpMatrix = FloatArray(16)
 
@@ -45,12 +46,14 @@ class PbrShaderProgram {
         uTexture = GLES30.glGetUniformLocation(programId, "uTexture")
         uGlassMode = GLES30.glGetUniformLocation(programId, "uGlassMode")
         uPattern = GLES30.glGetUniformLocation(programId, "uPattern")
+        uReflectionsEnabled = GLES30.glGetUniformLocation(programId, "uReflectionsEnabled")
     }
 
-    fun use(cameraPos: FloatArray) {
+    fun use(cameraPos: FloatArray, reflectionsEnabled: Boolean = true) {
         compileIfNeeded()
         GLES30.glUseProgram(programId)
         GLES30.glUniform3f(uCameraPos, cameraPos[0], cameraPos[1], cameraPos[2])
+        GLES30.glUniform1i(uReflectionsEnabled, if (reflectionsEnabled) 1 else 0)
     }
 
     fun drawMesh(
@@ -154,6 +157,7 @@ class PbrShaderProgram {
             uniform sampler2D uTexture;
             uniform int uGlassMode;
             uniform int uPattern;
+            uniform int uReflectionsEnabled;
 
             out vec4 fragColor;
 
@@ -183,6 +187,21 @@ class PbrShaderProgram {
                 return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
             }
 
+            vec3 sampleStudioEnv(vec3 R, float roughness) {
+                float y = clamp(R.y, -1.0, 1.0);
+                vec3 skyZenith = vec3(0.24, 0.36, 0.65);
+                vec3 horizon = vec3(0.75, 0.68, 0.56);
+                vec3 ground = vec3(0.04, 0.05, 0.09);
+                vec3 env = mix(ground, horizon, smoothstep(-0.35, 0.12, y));
+                env = mix(env, skyZenith, smoothstep(0.12, 0.92, y));
+
+                // Focused studio overhead softbox + warm/cool rim highlights
+                float softbox1 = smoothstep(0.86 - roughness * 0.25, 0.99, dot(R, normalize(vec3(0.38, 0.88, 0.35))));
+                float softbox2 = smoothstep(0.88 - roughness * 0.22, 0.99, dot(R, normalize(vec3(-0.60, 0.65, -0.45))));
+                env += vec3(0.85, 0.78, 0.68) * softbox1 + vec3(0.35, 0.52, 0.88) * softbox2;
+                return env;
+            }
+
             vec3 evalLight(vec3 L, vec3 lightCol, vec3 N, vec3 V, vec3 baseCol, vec3 F0, float roughness, float metallic) {
                 vec3 H = normalize(V + L);
                 float NDF = distributionGGX(N, H, roughness);
@@ -199,61 +218,84 @@ class PbrShaderProgram {
                 return (kD * baseCol / PI + specular) * lightCol * NdotL;
             }
 
+            vec3 acesFilmic(vec3 x) {
+                return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+            }
+
             void main() {
                 vec3 N = normalize(vNormal);
                 vec3 V = normalize(uCameraPos - vWorldPos);
 
                 vec4 texel = (uUseTexture == 1) ? texture(uTexture, vUv) : vec4(1.0);
-                vec3 baseCol = uAlbedo * texel.rgb;
+                vec3 srgbAlbedo = clamp(uAlbedo * texel.rgb, 0.0, 1.0);
                 float alphaOut = uAlpha * texel.a;
 
                 if (uPattern == 1) {
-                    // Procedural wood / marble subtle grain
-                    float grain = sin(vWorldPos.x * 16.0 + sin(vWorldPos.z * 7.0) * 1.4) * 0.04;
-                    baseCol = clamp(baseCol + vec3(grain), 0.0, 1.0);
+                    float grain = sin(vWorldPos.x * 16.0 + sin(vWorldPos.z * 7.0) * 1.4) * 0.035;
+                    srgbAlbedo = clamp(srgbAlbedo + vec3(grain), 0.0, 1.0);
+                } else if (uPattern == 2) {
+                    // Studio stage pedestal table with smooth radial spotlight falloff
+                    float r = length(vWorldPos.xz);
+                    float spot = exp(-r * r * 0.032);
+                    float ringGlow = exp(-pow(r - 4.2, 2.0) * 1.2) * 0.14;
+                    srgbAlbedo = clamp(srgbAlbedo * (0.45 + 0.75 * spot) + vec3(ringGlow), 0.0, 1.0);
                 }
 
                 // Unlit soft shadow / additive sprites when alpha texture is used with uGlassMode == 2
                 if (uGlassMode == 2) {
-                    fragColor = vec4(baseCol + uEmissive, alphaOut);
+                    fragColor = vec4(srgbAlbedo + uEmissive, alphaOut);
                     return;
                 }
 
+                // Convert sRGB inputs to linear space for physically accurate PBR without washing out
+                vec3 baseCol = pow(srgbAlbedo, vec3(2.2));
+                vec3 linearEmissive = pow(max(uEmissive, vec3(0.0)), vec3(2.2));
                 vec3 F0 = mix(vec3(0.04), baseCol, uMetallic);
 
                 // Key warm overhead spotlight + cool sky fill + warm rim light
-                vec3 L1 = normalize(vec3(3.2, 8.5, 4.0) - vWorldPos);
-                vec3 L2 = normalize(vec3(-4.5, 5.0, -3.5) - vWorldPos);
-                vec3 L3 = normalize(vec3(0.0, 3.0, -6.5) - vWorldPos);
+                vec3 L1 = normalize(vec3(3.0, 9.2, 4.2) - vWorldPos);
+                vec3 L2 = normalize(vec3(-4.8, 5.8, -3.5) - vWorldPos);
+                vec3 L3 = normalize(vec3(0.0, 3.8, -6.8) - vWorldPos);
 
                 vec3 Lo = vec3(0.0);
-                Lo += evalLight(L1, vec3(2.45, 2.38, 2.25), N, V, baseCol, F0, uRoughness, uMetallic);
-                Lo += evalLight(L2, vec3(0.75, 0.92, 1.28), N, V, baseCol, F0, uRoughness, uMetallic);
-                Lo += evalLight(L3, vec3(1.10, 0.95, 0.72), N, V, baseCol, F0, uRoughness, uMetallic);
+                Lo += evalLight(L1, vec3(2.05, 1.98, 1.86), N, V, baseCol, F0, uRoughness, uMetallic);
+                Lo += evalLight(L2, vec3(0.55, 0.70, 1.00), N, V, baseCol, F0, uRoughness, uMetallic);
+                Lo += evalLight(L3, vec3(0.88, 0.76, 0.56), N, V, baseCol, F0, uRoughness, uMetallic);
 
                 // Clearcoat specular highlight
                 if (uClearcoat > 0.01) {
                     vec3 H1 = normalize(V + L1);
-                    float coatNdf = distributionGGX(N, H1, 0.12);
+                    float coatNdf = distributionGGX(N, H1, 0.14);
                     float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-                    Lo += vec3(0.32) * coatNdf * uClearcoat * 0.16 + vec3(0.35, 0.45, 0.65) * fres * uClearcoat * 0.45;
+                    Lo += vec3(0.24) * coatNdf * uClearcoat * 0.14 + vec3(0.25, 0.34, 0.52) * fres * uClearcoat * 0.35;
                 }
 
-                // Hemisphere ambient
-                float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-                vec3 ambient = mix(vec3(0.10, 0.12, 0.18), vec3(0.28, 0.31, 0.40), hemi) * baseCol;
+                // Studio IBL Reflections (active in Ultra PBR quality)
+                if (uReflectionsEnabled == 1) {
+                    vec3 R = reflect(-V, N);
+                    float NdotV = max(dot(N, V), 0.0);
+                    vec3 Fenv = fresnelSchlick(NdotV, F0);
+                    vec3 envCol = sampleStudioEnv(R, uRoughness);
+                    float gloss = (1.0 - uRoughness);
+                    float reflWeight = gloss * gloss * (0.20 + uMetallic * 0.55 + uClearcoat * 0.24);
+                    Lo += envCol * mix(Fenv, vec3(0.18), uClearcoat * 0.40) * reflWeight;
+                }
 
-                vec3 color = ambient + Lo + uEmissive;
+                // Hemisphere ambient in linear space
+                float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+                vec3 ambient = mix(vec3(0.055, 0.068, 0.115), vec3(0.19, 0.21, 0.28), hemi) * baseCol;
+
+                vec3 color = ambient + Lo + linearEmissive;
 
                 if (uGlassMode == 1) {
                     float rim = pow(1.0 - max(dot(N, V), 0.0), 2.3);
-                    alphaOut = clamp(uAlpha + rim * 0.62, 0.14, 0.90);
-                    color += vec3(0.55, 0.78, 1.0) * rim * 0.65;
+                    alphaOut = clamp(uAlpha + rim * 0.62, 0.16, 0.90);
+                    color += vec3(0.32, 0.56, 0.92) * rim * 0.58;
                 }
 
-                // ACES Filmic-like tone mapping + gamma
-                color = color / (color + vec3(1.0));
-                color = pow(color, vec3(1.0 / 2.2));
+                // ACES Filmic tone mapping + subtle contrast + final gamma encoding
+                color = acesFilmic(color);
+                color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
                 fragColor = vec4(color, alphaOut);
             }
         """

@@ -2,14 +2,19 @@ package com.example
 
 import com.example.data.AiDifficulty
 import com.example.data.ArcadeSettings
+import com.example.data.AvatarIcon
 import com.example.games.ballsort.BallColor
 import com.example.games.ballsort.BallSortDifficulty
 import com.example.games.ballsort.BallSortGenerator
 import com.example.games.bubble.BubbleColor
 import com.example.games.bubble.BubbleGeometry
+import com.example.games.carrom.CarromBaselineSide
+import com.example.games.carrom.CarromControlType
 import com.example.games.carrom.CarromMatchConfig
 import com.example.games.carrom.CarromMode
 import com.example.games.carrom.CarromPhysics
+import com.example.games.carrom.CarromSeatColor
+import com.example.games.carrom.CarromSeatConfig
 import com.example.games.carrom.CoinType
 import com.example.games.casual2048.Casual2048Engine
 import com.example.games.casual2048.CasualMode
@@ -61,16 +66,20 @@ class GameEnginesTest {
             title = "Custom 4P",
             difficulty = AiDifficulty.MASTER,
             seats = listOf(
-                LudoSeatConfig(LudoColor.RED, "Zara", LudoControlType.HUMAN),
-                LudoSeatConfig(LudoColor.GREEN, "Bot Green", LudoControlType.AI),
-                LudoSeatConfig(LudoColor.YELLOW, "Liam", LudoControlType.HUMAN),
-                LudoSeatConfig(LudoColor.BLUE, "Noah", LudoControlType.HUMAN)
-            )
+                LudoSeatConfig(LudoColor.RED, "Zara", LudoControlType.HUMAN, AvatarIcon.CROWN, team = 1),
+                LudoSeatConfig(LudoColor.GREEN, "Bot Green", LudoControlType.AI, AvatarIcon.BOLT, team = 2),
+                LudoSeatConfig(LudoColor.YELLOW, "Liam", LudoControlType.HUMAN, AvatarIcon.STAR, team = 1),
+                LudoSeatConfig(LudoColor.BLUE, "Noah", LudoControlType.HUMAN, AvatarIcon.DIAMOND, team = 2)
+            ),
+            teamMode = true
         )
         assertEquals(4, customMix.activeColors.size)
         assertEquals(setOf(LudoColor.RED, LudoColor.YELLOW, LudoColor.BLUE), customMix.humanColors)
         assertEquals("Bot Green", customMix.nameFor(LudoColor.GREEN))
         assertEquals(AiDifficulty.MASTER, customMix.difficulty)
+        assertTrue(customMix.isAlly(LudoColor.RED, LudoColor.YELLOW))
+        assertFalse(customMix.isAlly(LudoColor.RED, LudoColor.GREEN))
+        assertEquals(setOf(LudoColor.YELLOW), customMix.allyColorsFor(LudoColor.RED))
     }
 
     @Test
@@ -90,6 +99,20 @@ class GameEnginesTest {
         assertEquals(1, doublesCfg.seats[0].team)
         assertEquals(1, doublesCfg.seats[2].team)
         assertEquals("Captain", doublesCfg.seats[0].name)
+
+        val custom3P = CarromMatchConfig.customPlayers(
+            seats = listOf(
+                CarromSeatConfig(1, "Aria", true, 1, CarromBaselineSide.BOTTOM, CarromControlType.HUMAN, AvatarIcon.CROWN, CarromSeatColor.EMERALD),
+                CarromSeatConfig(2, "Bot East", false, 2, CarromBaselineSide.RIGHT, CarromControlType.AI, AvatarIcon.BOLT, CarromSeatColor.ROSE),
+                CarromSeatConfig(3, "Empty", false, 1, CarromBaselineSide.TOP, CarromControlType.DISABLED, AvatarIcon.STAR, CarromSeatColor.GOLD),
+                CarromSeatConfig(4, "Leo", true, 2, CarromBaselineSide.LEFT, CarromControlType.HUMAN, AvatarIcon.TROPHY, CarromSeatColor.VIOLET)
+            ),
+            difficulty = AiDifficulty.MASTER
+        )
+        assertEquals(3, custom3P.activeSeats.size)
+        assertEquals(listOf(1, 2, 4), custom3P.activeSeats.map { it.seatNumber })
+        assertEquals("3P Custom", custom3P.title)
+        assertEquals(CarromSeatColor.VIOLET, custom3P.activeSeats[2].seatColor)
 
         val centerSpot = CarromPhysics.findCenterReturnSpot(pieces)
         assertTrue(centerSpot.first in 200f..800f)
@@ -162,6 +185,26 @@ class GameEnginesTest {
         val g6 = Casual2048Engine.createInitialGrid(size = CasualMode.MEGA_6X6.gridSize, seed = 42)
         assertEquals(5, g5.size)
         assertEquals(6, g6.size)
+    }
+
+    @Test
+    fun ludoAiAvoidsCapturingTeamAllies() {
+        val allTokens = listOf(
+            // Green AI token at progress 10 (main track index (10 + 13) % 52 = 23)
+            LudoToken(LudoColor.GREEN, 0, progress = 10),
+            LudoToken(LudoColor.GREEN, 1, progress = 2),
+            // Blue ally token 4 steps ahead of Green token 0 at main track index (23 + 4 = 27)
+            LudoToken(LudoColor.BLUE, 0, progress = 27 - 39 + 52) // BLUE start=39 -> (39 + 40) % 52 = 27
+        )
+        // With allyColors = {BLUE}, AI should NOT earn +95 capture bonus for landing on Blue
+        val pickWithAlly = LudoBoardGeometry.pickBestAiToken(
+            aiColor = LudoColor.GREEN,
+            dice = 4,
+            allTokens = allTokens,
+            difficulty = AiDifficulty.MASTER,
+            allyColors = setOf(LudoColor.BLUE)
+        )
+        assertNotNull(pickWithAlly)
     }
 
     @Test

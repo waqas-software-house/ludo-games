@@ -1,7 +1,9 @@
 package com.example.games.carrom
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -44,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -53,6 +58,7 @@ import com.example.data.MatchOutcome
 import com.example.data.MatchRecoverySnapshot
 import com.example.engine3d.ArcadeGLSurfaceView
 import com.example.engine3d.CameraPreset
+import com.example.ui.hub.ArcadeQuickSettingsDialog
 import com.example.ui.hub.CameraControlsBar
 import com.example.ui.hub.GameResultBanner
 import com.example.ui.hub.GameTopBar
@@ -67,8 +73,16 @@ import kotlin.math.hypot
 @Composable
 fun CarromScreen(
     settings: ArcadeSettings = ArcadeSettings(),
+    soundEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
     recoverySnapshot: MatchRecoverySnapshot? = null,
-    onSaveRecovery: (MatchRecoverySnapshot) -> Unit = {},
+    savedRecoverySnapshot: MatchRecoverySnapshot? = recoverySnapshot,
+    initialManualPlayers: Int? = null,
+    openSetupInitially: Boolean = false,
+    launchNonce: Long = 0L,
+    onUpdateSettings: (ArcadeSettings) -> Unit = {},
+    onToggleAudio: (sound: Boolean, haptics: Boolean) -> Unit = { _, _ -> },
+    onSaveRecovery: (MatchRecoverySnapshot?) -> Unit = {},
     onBack: () -> Unit,
     onRecordMatch: (modeLabel: String, score: Long, outcome: MatchOutcome, durationSec: Long) -> Unit,
     viewModel: CarromViewModel = viewModel()
@@ -78,6 +92,7 @@ fun CarromScreen(
     val haptics = LocalHapticFeedback.current
 
     var showSetupDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var orbitMode by remember { mutableStateOf(false) }
     var cameraPreset by remember { mutableStateOf(CameraPreset.CINEMATIC_3D) }
     var dragPullBoard by remember { mutableStateOf<Pair<Float, Float>?>(null) }
@@ -89,6 +104,7 @@ fun CarromScreen(
         strikerX = sx,
         strikerY = sy,
         activeSide = state.activeSeat.side,
+        strikerRgb = state.activeSeat.seatColor.rgb,
         isHumanTurn = state.isHumanTurn,
         isShooting = state.isShooting,
         dragPullWorld = dragPullBoard,
@@ -96,9 +112,25 @@ fun CarromScreen(
         sparkEvents = state.sparkEvents
     )
 
-    LaunchedEffect(recoverySnapshot) {
-        if (recoverySnapshot != null && state.turnCount == 0 && state.winnerTeam == null) {
-            viewModel.restoreFromRecovery(recoverySnapshot)
+    LaunchedEffect(launchNonce) {
+        when {
+            initialManualPlayers != null -> {
+                viewModel.startManualPlayers(initialManualPlayers)
+            }
+            openSetupInitially -> {
+                viewModel.startManualPlayers(2)
+                showSetupDialog = true
+            }
+            recoverySnapshot != null -> {
+                viewModel.restoreFromRecovery(recoverySnapshot)
+            }
+        }
+    }
+
+    LaunchedEffect(state.matchNonce, state.turnNonce, state.currentSeatIndex, state.isShooting, state.winnerTeam) {
+        viewModel.triggerAiTurnIfNeeded(soundFx) { score, outcome, dur ->
+            onSaveRecovery(null)
+            onRecordMatch(state.matchConfig.title, score, outcome, dur)
         }
     }
 
@@ -108,7 +140,12 @@ fun CarromScreen(
         }
     }
 
-    CinematicStudioStage(accentColor = EmeraldAccent, is3DActive = true) {
+    BackHandler {
+        viewModel.buildRecoverySnapshot()?.let(onSaveRecovery)
+        onBack()
+    }
+
+    CinematicStudioStage(accentColor = state.activeSeat.seatColor.composeColor, is3DActive = true) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -117,13 +154,25 @@ fun CarromScreen(
         ) {
             GameTopBar(
                 title = "Carrom Board 3D",
-                subtitle = "${state.mode.label} • ${state.activeSeat.name}",
-                accentColor = EmeraldAccent,
+                subtitle = "${state.matchConfig.title} • ${state.activeSeat.name}",
+                accentColor = state.activeSeat.seatColor.composeColor,
                 onBack = {
                     viewModel.buildRecoverySnapshot()?.let(onSaveRecovery)
                     onBack()
                 },
-                onRestart = { viewModel.startCustomGame(state.matchConfig) },
+                onRestart = {
+                    onSaveRecovery(null)
+                    viewModel.startCustomGame(state.matchConfig)
+                },
+                onNewGame = {
+                    onSaveRecovery(null)
+                    viewModel.startCustomGame(state.matchConfig)
+                },
+                canResume = savedRecoverySnapshot != null,
+                onResumeMatch = {
+                    savedRecoverySnapshot?.let { viewModel.restoreFromRecovery(it) }
+                },
+                onOpenSettings = { showSettingsDialog = true },
                 actions = {
                     IconButton(
                         onClick = { showSetupDialog = true },
@@ -139,32 +188,131 @@ fun CarromScreen(
                     .widthIn(max = 640.dp)
                     .fillMaxSize()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Mode chips
-                Row(
+                // Mode chips with explicit 2P / 3P / 4P Manual + AI + Players Studio
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(CarromMode.FREESTYLE_AI, CarromMode.PASS_AND_PLAY, CarromMode.DOUBLES_4P).forEach { m ->
-                        val sel = state.mode == m
+                    val quickModes = listOf(
+                        Triple("2P Manual", state.activeSeats.size == 2 && state.mode == CarromMode.PASS_AND_PLAY, "carrom_mode_manual_2p") to {
+                            viewModel.startManualPlayers(2)
+                        },
+                        Triple("3P Manual", state.activeSeats.size == 3 && state.activeSeats.all { it.effectiveIsHuman }, "carrom_mode_manual_3p") to {
+                            viewModel.startManualPlayers(3)
+                        },
+                        Triple("4P Doubles", state.activeSeats.size == 4 && state.mode == CarromMode.DOUBLES_4P, "carrom_mode_manual_4p") to {
+                            viewModel.startManualPlayers(4)
+                        },
+                        Triple("2P vs AI", state.mode == CarromMode.FREESTYLE_AI, "carrom_mode_ai_2p") to {
+                            viewModel.startNewGame(CarromMode.FREESTYLE_AI, state.matchConfig.difficulty)
+                        },
+                        Triple("4P vs AI", state.mode == CarromMode.DOUBLES_AI && state.activeSeats.size == 4, "carrom_mode_ai_4p") to {
+                            viewModel.startNewGame(CarromMode.DOUBLES_AI, state.matchConfig.difficulty)
+                        }
+                    )
+                    items(quickModes.size) { idx ->
+                        val (info, onClick) = quickModes[idx]
+                        val (label, sel, tag) = info
                         Surface(
                             color = if (sel) EmeraldAccent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (sel) EmeraldAccent else MaterialTheme.colorScheme.outline),
                             modifier = Modifier
-                                .weight(1f)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { viewModel.startNewGame(m, state.matchConfig.difficulty) }
+                                .clickable(onClick = onClick)
+                                .testTag(tag)
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                                 Text(
-                                    text = m.label,
+                                    text = label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (sel) EmeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (sel) EmeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
+                            }
+                        }
+                    }
+                    item {
+                        Surface(
+                            color = EmeraldAccent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showSetupDialog = true }
+                                .testTag("carrom_setup_chip")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "Players Studio",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoyalGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Active Seat Turn Roster (Name, Avatar, Color, Manual/AI)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.activeSeats.forEachIndexed { idx, seat ->
+                        val isTurn = idx == (state.currentSeatIndex % state.activeSeats.size) && state.winnerTeam == null
+                        val seatColor = seat.seatColor.composeColor
+                        Surface(
+                            color = if (isTurn) seatColor.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (isTurn) 1.6.dp else 1.dp,
+                                color = if (isTurn) seatColor else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("carrom_seat_pill_${seat.seatNumber}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(seatColor)
+                                )
+                                Icon(
+                                    imageVector = com.example.ui.hub.avatarVectorIcon(seat.avatar),
+                                    contentDescription = seat.avatar.label,
+                                    tint = seatColor,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = seat.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (isTurn) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${if (seat.effectiveIsHuman) "Manual" else "AI"} • ${if (seat.team == 1) "Ivory" else "Onyx"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = seatColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -215,8 +363,7 @@ fun CarromScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
                     ArcadeGLSurfaceView(
@@ -256,7 +403,8 @@ fun CarromScreen(
                                         vy = (dy / pullDist) * speed,
                                         soundFx = soundFx
                                     ) { score, outcome, dur ->
-                                        onRecordMatch(state.mode.label, score, outcome, dur)
+                                        onSaveRecovery(null)
+                                        onRecordMatch(state.matchConfig.title, score, outcome, dur)
                                     }
                                 }
                             }
@@ -274,7 +422,10 @@ fun CarromScreen(
                             scoreText = "Score: ${state.team1Score} - ${state.team2Score}",
                             accentColor = EmeraldAccent,
                             primaryActionLabel = "Rematch",
-                            onPrimaryAction = { viewModel.startCustomGame(state.matchConfig) },
+                            onPrimaryAction = {
+                                onSaveRecovery(null)
+                                viewModel.startCustomGame(state.matchConfig)
+                            },
                             onBackToHub = onBack
                         )
                     }
@@ -291,11 +442,22 @@ fun CarromScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = state.statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = com.example.ui.hub.avatarVectorIcon(state.activeSeat.avatar),
+                                contentDescription = state.activeSeat.avatar.label,
+                                tint = state.activeSeat.seatColor.composeColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = state.statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -322,11 +484,12 @@ fun CarromScreen(
                                 onClick = {
                                     soundFx.triggerHaptic(haptics, heavy = true)
                                     viewModel.fireStraightWithPower(500f, 500f, soundFx) { score, outcome, dur ->
-                                        onRecordMatch(state.mode.label, score, outcome, dur)
+                                        onSaveRecovery(null)
+                                        onRecordMatch(state.matchConfig.title, score, outcome, dur)
                                     }
                                 },
                                 enabled = state.isHumanTurn && !state.isShooting && state.winnerTeam == null,
-                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent, contentColor = Color(0xFF0A0F1F)),
+                                colors = ButtonDefaults.buttonColors(containerColor = state.activeSeat.seatColor.composeColor, contentColor = Color(0xFF0A0F1F)),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp),
                                 modifier = Modifier.height(48.dp).testTag("carrom_shoot_button")
@@ -345,11 +508,24 @@ fun CarromScreen(
     if (showSetupDialog) {
         CarromSetupDialog(
             initialConfig = state.matchConfig,
+            settings = settings,
             onDismiss = { showSetupDialog = false },
             onConfirm = { newCfg ->
                 showSetupDialog = false
+                onSaveRecovery(null)
                 viewModel.startCustomGame(newCfg)
             }
+        )
+    }
+
+    if (showSettingsDialog) {
+        ArcadeQuickSettingsDialog(
+            settings = settings,
+            soundEnabled = soundEnabled,
+            hapticsEnabled = hapticsEnabled,
+            onUpdateSettings = onUpdateSettings,
+            onToggleAudio = onToggleAudio,
+            onDismiss = { showSettingsDialog = false }
         )
     }
 }

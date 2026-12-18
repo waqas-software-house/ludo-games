@@ -57,6 +57,7 @@ import com.example.data.MatchOutcome
 import com.example.data.MatchRecoverySnapshot
 import com.example.engine3d.ArcadeGLSurfaceView
 import com.example.engine3d.CameraPreset
+import com.example.ui.hub.ArcadeQuickSettingsDialog
 import com.example.ui.hub.CameraControlsBar
 import com.example.ui.hub.GameResultBanner
 import com.example.ui.hub.GameTopBar
@@ -70,8 +71,14 @@ import com.example.ui.theme.VioletAccent
 @Composable
 fun BubbleScreen(
     settings: ArcadeSettings = ArcadeSettings(),
+    soundEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
     dailySeed: Int? = null,
     recoverySnapshot: MatchRecoverySnapshot? = null,
+    savedRecoverySnapshot: MatchRecoverySnapshot? = recoverySnapshot,
+    launchNonce: Long = 0L,
+    onUpdateSettings: (ArcadeSettings) -> Unit = {},
+    onToggleAudio: (sound: Boolean, haptics: Boolean) -> Unit = { _, _ -> },
     onSaveRecovery: (MatchRecoverySnapshot?) -> Unit = {},
     onBack: () -> Unit,
     onRecordMatch: (modeLabel: String, score: Long, outcome: MatchOutcome, levelReached: Long, durationSec: Long) -> Unit
@@ -84,8 +91,9 @@ fun BubbleScreen(
     val scene3D = remember { Bubble3DScene() }
     var activePreset by remember { mutableStateOf(CameraPreset.CINEMATIC_3D) }
     var orbitEnabled by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(recoverySnapshot, dailySeed) {
+    LaunchedEffect(launchNonce) {
         if (recoverySnapshot != null && dailySeed == null) {
             viewModel.restoreFromRecovery(recoverySnapshot)
         } else if (dailySeed != null) {
@@ -149,7 +157,16 @@ fun BubbleScreen(
                     onSaveRecovery(viewModel.buildRecoverySnapshot())
                     onBack()
                 },
-                onRestart = { viewModel.startNewGame(state.dailySeed) }
+                onRestart = { viewModel.startNewGame(state.dailySeed) },
+                onNewGame = {
+                    onSaveRecovery(null)
+                    viewModel.startNewGame(null)
+                },
+                canResume = savedRecoverySnapshot != null,
+                onResumeMatch = {
+                    savedRecoverySnapshot?.let { viewModel.restoreFromRecovery(it) }
+                },
+                onOpenSettings = { showSettingsDialog = true }
             )
 
             Column(
@@ -412,6 +429,17 @@ fun BubbleScreen(
                 }
             }
         }
+    }
+
+    if (showSettingsDialog) {
+        ArcadeQuickSettingsDialog(
+            settings = settings,
+            soundEnabled = soundEnabled,
+            hapticsEnabled = hapticsEnabled,
+            onUpdateSettings = onUpdateSettings,
+            onToggleAudio = onToggleAudio,
+            onDismiss = { showSettingsDialog = false }
+        )
     }
 }
 

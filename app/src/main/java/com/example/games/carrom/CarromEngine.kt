@@ -16,26 +16,61 @@ enum class CarromMode(val label: String, val seatCount: Int, val isTeamDoubles: 
     DOUBLES_4P("Doubles 4P", 4, true)
 }
 
-enum class CarromBaselineSide {
-    BOTTOM, // Seat 1 (y = 824, moves along X)
-    RIGHT,  // Seat 2 (x = 824, moves along Y)
-    TOP,    // Seat 3 (or Seat 2 in 2P) (y = 176, moves along X)
-    LEFT    // Seat 4 (x = 176, moves along Y)
+enum class CarromControlType {
+    HUMAN,
+    AI,
+    DISABLED
+}
+
+enum class CarromSeatColor(
+    val id: String,
+    val label: String,
+    val composeColor: androidx.compose.ui.graphics.Color,
+    val rgb: Triple<Float, Float, Float>
+) {
+    CYAN("cyan", "Cyan", androidx.compose.ui.graphics.Color(0xFF06B6D4), Triple(0.14f, 0.78f, 0.96f)),
+    GOLD("gold", "Gold", androidx.compose.ui.graphics.Color(0xFFF59E0B), Triple(0.96f, 0.72f, 0.14f)),
+    EMERALD("emerald", "Emerald", androidx.compose.ui.graphics.Color(0xFF10B981), Triple(0.10f, 0.80f, 0.54f)),
+    ROSE("rose", "Ruby", androidx.compose.ui.graphics.Color(0xFFF43F5E), Triple(0.95f, 0.24f, 0.42f)),
+    VIOLET("violet", "Violet", androidx.compose.ui.graphics.Color(0xFFA855F7), Triple(0.68f, 0.35f, 0.98f)),
+    ICE("ice", "Silver", androidx.compose.ui.graphics.Color(0xFFE2E8F0), Triple(0.88f, 0.92f, 0.98f));
+
+    companion object {
+        fun fromId(raw: String): CarromSeatColor =
+            entries.firstOrNull { it.id == raw } ?: CYAN
+    }
+}
+
+enum class CarromBaselineSide(val label: String) {
+    BOTTOM("South"), // Seat 1 (y = 824, moves along X)
+    RIGHT("East"),   // Seat 2 (x = 824, moves along Y)
+    TOP("North"),    // Seat 3 (or Seat 2 in 2P) (y = 176, moves along X)
+    LEFT("West")     // Seat 4 (x = 176, moves along Y)
 }
 
 data class CarromSeatConfig(
     val seatNumber: Int, // 1..4
     val name: String,
     val isHuman: Boolean,
-    val team: Int, // 1 (White) or 2 (Black)
-    val side: CarromBaselineSide
-)
+    val team: Int, // 1 (Ivory) or 2 (Onyx)
+    val side: CarromBaselineSide,
+    val control: CarromControlType = if (isHuman) CarromControlType.HUMAN else CarromControlType.AI,
+    val avatar: com.example.data.AvatarIcon = com.example.data.AvatarIcon.BOLT,
+    val seatColor: CarromSeatColor = if (team == 1) CarromSeatColor.CYAN else CarromSeatColor.GOLD
+) {
+    val effectiveIsHuman: Boolean get() = control == CarromControlType.HUMAN
+    val isActive: Boolean get() = control != CarromControlType.DISABLED
+}
 
 data class CarromMatchConfig(
     val mode: CarromMode,
     val difficulty: AiDifficulty = AiDifficulty.NORMAL,
-    val seats: List<CarromSeatConfig>
+    val seats: List<CarromSeatConfig>,
+    val title: String = mode.label
 ) {
+    val activeSeats: List<CarromSeatConfig>
+        get() = seats.filter { it.isActive }.ifEmpty { seats.take(2) }
+
     companion object {
         fun fromMode(
             mode: CarromMode,
@@ -45,27 +80,54 @@ data class CarromMatchConfig(
         ): CarromMatchConfig {
             val seats = when (mode) {
                 CarromMode.FREESTYLE_AI -> listOf(
-                    CarromSeatConfig(1, customNames[1] ?: "Player 1", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM),
-                    CarromSeatConfig(2, customNames[2] ?: "AI Striker", customHuman[2] ?: false, 2, CarromBaselineSide.TOP)
+                    CarromSeatConfig(1, customNames[1] ?: "Player 1", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM, if (customHuman[1] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.CROWN, CarromSeatColor.CYAN),
+                    CarromSeatConfig(2, customNames[2] ?: "AI Striker", customHuman[2] ?: false, 2, CarromBaselineSide.TOP, if (customHuman[2] == true) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.BOLT, CarromSeatColor.ROSE)
                 )
                 CarromMode.PASS_AND_PLAY -> listOf(
-                    CarromSeatConfig(1, customNames[1] ?: "Player 1", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM),
-                    CarromSeatConfig(2, customNames[2] ?: "Player 2", customHuman[2] ?: true, 2, CarromBaselineSide.TOP)
+                    CarromSeatConfig(1, customNames[1] ?: "Player 1", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM, if (customHuman[1] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.CROWN, CarromSeatColor.CYAN),
+                    CarromSeatConfig(2, customNames[2] ?: "Player 2", customHuman[2] ?: true, 2, CarromBaselineSide.TOP, if (customHuman[2] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.DIAMOND, CarromSeatColor.GOLD)
                 )
                 CarromMode.DOUBLES_AI -> listOf(
-                    CarromSeatConfig(1, customNames[1] ?: "You (S)", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM),
-                    CarromSeatConfig(2, customNames[2] ?: "Bot East", customHuman[2] ?: false, 2, CarromBaselineSide.RIGHT),
-                    CarromSeatConfig(3, customNames[3] ?: "Ally North", customHuman[3] ?: false, 1, CarromBaselineSide.TOP),
-                    CarromSeatConfig(4, customNames[4] ?: "Bot West", customHuman[4] ?: false, 2, CarromBaselineSide.LEFT)
+                    CarromSeatConfig(1, customNames[1] ?: "You (S)", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM, if (customHuman[1] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.CROWN, CarromSeatColor.CYAN),
+                    CarromSeatConfig(2, customNames[2] ?: "Bot East", customHuman[2] ?: false, 2, CarromBaselineSide.RIGHT, if (customHuman[2] == true) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.BOLT, CarromSeatColor.ROSE),
+                    CarromSeatConfig(3, customNames[3] ?: "Ally North", customHuman[3] ?: false, 1, CarromBaselineSide.TOP, if (customHuman[3] == true) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.STAR, CarromSeatColor.EMERALD),
+                    CarromSeatConfig(4, customNames[4] ?: "Bot West", customHuman[4] ?: false, 2, CarromBaselineSide.LEFT, if (customHuman[4] == true) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.TROPHY, CarromSeatColor.GOLD)
                 )
                 CarromMode.DOUBLES_4P -> listOf(
-                    CarromSeatConfig(1, customNames[1] ?: "Player 1", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM),
-                    CarromSeatConfig(2, customNames[2] ?: "Player 2", customHuman[2] ?: true, 2, CarromBaselineSide.RIGHT),
-                    CarromSeatConfig(3, customNames[3] ?: "Player 3", customHuman[3] ?: true, 1, CarromBaselineSide.TOP),
-                    CarromSeatConfig(4, customNames[4] ?: "Player 4", customHuman[4] ?: true, 2, CarromBaselineSide.LEFT)
+                    CarromSeatConfig(1, customNames[1] ?: "Player 1", customHuman[1] ?: true, 1, CarromBaselineSide.BOTTOM, if (customHuman[1] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.CROWN, CarromSeatColor.CYAN),
+                    CarromSeatConfig(2, customNames[2] ?: "Player 2", customHuman[2] ?: true, 2, CarromBaselineSide.RIGHT, if (customHuman[2] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.DIAMOND, CarromSeatColor.ROSE),
+                    CarromSeatConfig(3, customNames[3] ?: "Player 3", customHuman[3] ?: true, 1, CarromBaselineSide.TOP, if (customHuman[3] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.STAR, CarromSeatColor.EMERALD),
+                    CarromSeatConfig(4, customNames[4] ?: "Player 4", customHuman[4] ?: true, 2, CarromBaselineSide.LEFT, if (customHuman[4] != false) CarromControlType.HUMAN else CarromControlType.AI, com.example.data.AvatarIcon.TROPHY, CarromSeatColor.GOLD)
                 )
             }
-            return CarromMatchConfig(mode = mode, difficulty = difficulty, seats = seats)
+            return CarromMatchConfig(mode = mode, difficulty = difficulty, seats = seats, title = mode.label)
+        }
+
+        fun customPlayers(
+            seats: List<CarromSeatConfig>,
+            difficulty: AiDifficulty = AiDifficulty.NORMAL,
+            baseMode: CarromMode = CarromMode.DOUBLES_4P
+        ): CarromMatchConfig {
+            val activeCount = seats.count { it.isActive }.coerceIn(2, 4)
+            val humanCount = seats.count { it.isActive && it.effectiveIsHuman }
+            val aiCount = seats.count { it.isActive && !it.effectiveIsHuman }
+            val resolvedMode = when {
+                activeCount == 2 && aiCount == 1 -> CarromMode.FREESTYLE_AI
+                activeCount == 2 && aiCount == 0 -> CarromMode.PASS_AND_PLAY
+                aiCount > 0 -> CarromMode.DOUBLES_AI
+                else -> baseMode
+            }
+            val title = when {
+                aiCount == 0 -> "${activeCount}P Manual"
+                humanCount == 1 -> "${activeCount}P vs AI"
+                else -> "${activeCount}P Custom"
+            }
+            return CarromMatchConfig(
+                mode = resolvedMode,
+                difficulty = difficulty,
+                seats = seats,
+                title = title
+            )
         }
     }
 }

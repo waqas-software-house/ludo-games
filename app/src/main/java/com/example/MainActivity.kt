@@ -39,33 +39,18 @@ import com.google.firebase.auth.auth
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
+        val localStore = LocalArcadeStore(applicationContext)
+        val initialDarkTheme = localStore.settings.value.darkTheme
+        applyArcadeEdgeToEdge(initialDarkTheme)
         setContent {
-            val localStore = remember { LocalArcadeStore(applicationContext) }
             val settings by localStore.settings.collectAsStateWithLifecycle()
+            var appliedDarkTheme by remember { mutableStateOf(initialDarkTheme) }
 
             LaunchedEffect(settings.darkTheme) {
-                enableEdgeToEdge(
-                    statusBarStyle = if (settings.darkTheme) {
-                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(
-                            android.graphics.Color.TRANSPARENT,
-                            android.graphics.Color.TRANSPARENT
-                        )
-                    },
-                    navigationBarStyle = if (settings.darkTheme) {
-                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(
-                            android.graphics.Color.TRANSPARENT,
-                            android.graphics.Color.TRANSPARENT
-                        )
-                    }
-                )
+                if (settings.darkTheme != appliedDarkTheme) {
+                    appliedDarkTheme = settings.darkTheme
+                    applyArcadeEdgeToEdge(settings.darkTheme)
+                }
             }
 
             RoyalArcadeTheme(darkTheme = settings.darkTheme) {
@@ -75,6 +60,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun applyArcadeEdgeToEdge(darkTheme: Boolean) {
+        enableEdgeToEdge(
+            statusBarStyle = if (darkTheme) {
+                SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
+                )
+            },
+            navigationBarStyle = if (darkTheme) {
+                SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
+                )
+            }
+        )
     }
 }
 

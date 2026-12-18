@@ -54,6 +54,7 @@ import com.example.data.MatchOutcome
 import com.example.data.MatchRecoverySnapshot
 import com.example.engine3d.ArcadeGLSurfaceView
 import com.example.engine3d.CameraPreset
+import com.example.ui.hub.ArcadeQuickSettingsDialog
 import com.example.ui.hub.CameraControlsBar
 import com.example.ui.hub.GameResultBanner
 import com.example.ui.hub.GameTopBar
@@ -66,8 +67,14 @@ import kotlin.math.abs
 @Composable
 fun Casual2048Screen(
     settings: ArcadeSettings = ArcadeSettings(),
+    soundEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
     dailySeed: Int? = null,
     recoverySnapshot: MatchRecoverySnapshot? = null,
+    savedRecoverySnapshot: MatchRecoverySnapshot? = recoverySnapshot,
+    launchNonce: Long = 0L,
+    onUpdateSettings: (ArcadeSettings) -> Unit = {},
+    onToggleAudio: (sound: Boolean, haptics: Boolean) -> Unit = { _, _ -> },
     onSaveRecovery: (MatchRecoverySnapshot?) -> Unit = {},
     onBack: () -> Unit,
     onRecordMatch: (modeLabel: String, score: Long, outcome: MatchOutcome, durationSec: Long) -> Unit
@@ -80,8 +87,9 @@ fun Casual2048Screen(
     val scene3D = remember { Casual20483DScene() }
     var activePreset by remember { mutableStateOf(CameraPreset.CINEMATIC_3D) }
     var orbitEnabled by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(recoverySnapshot, dailySeed) {
+    LaunchedEffect(launchNonce) {
         if (recoverySnapshot != null && dailySeed == null) {
             viewModel.restoreFromRecovery(recoverySnapshot)
         } else if (dailySeed != null) {
@@ -135,7 +143,16 @@ fun Casual2048Screen(
                     onSaveRecovery(viewModel.buildRecoverySnapshot())
                     onBack()
                 },
-                onRestart = { viewModel.startNewGame(state.mode, state.dailySeed) }
+                onRestart = { viewModel.startNewGame(state.mode, state.dailySeed) },
+                onNewGame = {
+                    onSaveRecovery(null)
+                    viewModel.startNewGame(state.mode, null)
+                },
+                canResume = savedRecoverySnapshot != null,
+                onResumeMatch = {
+                    savedRecoverySnapshot?.let { viewModel.restoreFromRecovery(it) }
+                },
+                onOpenSettings = { showSettingsDialog = true }
             )
 
             Column(
@@ -353,5 +370,16 @@ fun Casual2048Screen(
                 }
             }
         }
+    }
+
+    if (showSettingsDialog) {
+        ArcadeQuickSettingsDialog(
+            settings = settings,
+            soundEnabled = soundEnabled,
+            hapticsEnabled = hapticsEnabled,
+            onUpdateSettings = onUpdateSettings,
+            onToggleAudio = onToggleAudio,
+            onDismiss = { showSettingsDialog = false }
+        )
     }
 }

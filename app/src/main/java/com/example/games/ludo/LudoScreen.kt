@@ -1,5 +1,6 @@
 package com.example.games.ludo
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,17 +57,28 @@ import com.example.data.MatchOutcome
 import com.example.data.MatchRecoverySnapshot
 import com.example.engine3d.ArcadeGLSurfaceView
 import com.example.engine3d.CameraPreset
+import com.example.ui.hub.ArcadeQuickSettingsDialog
 import com.example.ui.hub.CameraControlsBar
 import com.example.ui.hub.GameResultBanner
 import com.example.ui.hub.GameTopBar
+import com.example.ui.theme.ArcadeCyan
 import com.example.ui.theme.CinematicStudioStage
+import com.example.ui.theme.EmeraldAccent
 import com.example.ui.theme.RoyalGold
 
 @Composable
 fun LudoScreen(
     settings: ArcadeSettings = ArcadeSettings(),
+    soundEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
     recoverySnapshot: MatchRecoverySnapshot? = null,
-    onSaveRecovery: (MatchRecoverySnapshot) -> Unit = {},
+    savedRecoverySnapshot: MatchRecoverySnapshot? = recoverySnapshot,
+    initialManualPlayers: Int? = null,
+    openSetupInitially: Boolean = false,
+    launchNonce: Long = 0L,
+    onUpdateSettings: (ArcadeSettings) -> Unit = {},
+    onToggleAudio: (sound: Boolean, haptics: Boolean) -> Unit = { _, _ -> },
+    onSaveRecovery: (MatchRecoverySnapshot?) -> Unit = {},
     onBack: () -> Unit,
     onRecordMatch: (modeLabel: String, score: Long, outcome: MatchOutcome, durationSec: Long) -> Unit,
     viewModel: LudoViewModel = viewModel()
@@ -75,6 +88,7 @@ fun LudoScreen(
     val haptics = LocalHapticFeedback.current
 
     var showCustomDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var orbitMode by remember { mutableStateOf(false) }
     var cameraPreset by remember { mutableStateOf(CameraPreset.CINEMATIC_3D) }
 
@@ -87,25 +101,41 @@ fun LudoScreen(
         hasRolled = state.hasRolled,
         isRolling = state.isRolling,
         diceValue = state.diceValue,
-        movingTokenKey = state.movingTokenKey
+        movingTokenKey = state.movingTokenKey,
+        burstEvents = state.burstEvents
     )
 
-    // Restore saved match on open if provided
-    LaunchedEffect(recoverySnapshot) {
-        if (recoverySnapshot != null && state.turnCount == 0 && state.winner == null) {
-            viewModel.restoreFromRecovery(recoverySnapshot)
+    // Honor explicit launch intent without letting stale recovery overwrite new or manual setups
+    LaunchedEffect(launchNonce) {
+        when {
+            initialManualPlayers != null -> {
+                viewModel.startManualPlayers(initialManualPlayers)
+            }
+            openSetupInitially -> {
+                viewModel.startManualPlayers(4)
+                showCustomDialog = true
+            }
+            recoverySnapshot != null -> {
+                viewModel.restoreFromRecovery(recoverySnapshot)
+            }
         }
     }
 
-    // Persist auto-recovery snapshot on dispose if match is ongoing
+    // Persist auto-recovery snapshot on dispose only if match has active turns
     DisposableEffect(Unit) {
         onDispose {
             viewModel.buildRecoverySnapshot()?.let(onSaveRecovery)
         }
     }
 
-    LaunchedEffect(state.currentTurnIndex, state.mode, state.winner, state.turnCount) {
+    BackHandler {
+        viewModel.buildRecoverySnapshot()?.let(onSaveRecovery)
+        onBack()
+    }
+
+    LaunchedEffect(state.matchNonce, state.turnNonce, state.currentTurnIndex, state.winner) {
         viewModel.triggerAiTurnIfNeeded(soundFx) { score, outcome, dur ->
+            onSaveRecovery(null)
             onRecordMatch(state.matchConfig.title, score, outcome, dur)
         }
     }
@@ -128,7 +158,19 @@ fun LudoScreen(
                     viewModel.buildRecoverySnapshot()?.let(onSaveRecovery)
                     onBack()
                 },
-                onRestart = { viewModel.startCustomGame(state.matchConfig) },
+                onRestart = {
+                    onSaveRecovery(null)
+                    viewModel.startCustomGame(state.matchConfig)
+                },
+                onNewGame = {
+                    onSaveRecovery(null)
+                    viewModel.startCustomGame(state.matchConfig)
+                },
+                canResume = savedRecoverySnapshot != null,
+                onResumeMatch = {
+                    savedRecoverySnapshot?.let { viewModel.restoreFromRecovery(it) }
+                },
+                onOpenSettings = { showSettingsDialog = true },
                 actions = {
                     IconButton(
                         onClick = { showCustomDialog = true },
@@ -147,106 +189,132 @@ fun LudoScreen(
                 modifier = Modifier
                     .widthIn(max = 640.dp)
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Quick Modes + Custom button
-                Row(
+                // Quick Modes + Explicit 2P / 3P / 4P Manual + Players Studio
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    LudoMode.entries.forEach { m ->
-                        val selected = state.mode == m && !state.matchConfig.title.contains("Custom") &&
-                            !state.matchConfig.title.contains("Manual")
+                    val quickModes = listOf(
+                        Triple("2P Manual", state.matchConfig.title == "2P Manual", "ludo_mode_manual_2p") to {
+                            viewModel.startManualPlayers(2)
+                        },
+                        Triple("3P Manual", state.matchConfig.title == "3P Manual", "ludo_mode_manual_3p") to {
+                            viewModel.startManualPlayers(3)
+                        },
+                        Triple("4P Manual", state.matchConfig.title == "4P Manual" || state.matchConfig.title == "4P Pass & Play", "ludo_mode_manual_4p") to {
+                            viewModel.startManualPlayers(4)
+                        },
+                        Triple("2P vs AI", state.matchConfig.title == LudoMode.DUEL_AI.label, "ludo_mode_duel_ai") to {
+                            viewModel.startNewGame(LudoMode.DUEL_AI, state.matchConfig.difficulty)
+                        },
+                        Triple("4P Royal AI", state.matchConfig.title == LudoMode.FOUR_AI.label, "ludo_mode_four_ai") to {
+                            viewModel.startNewGame(LudoMode.FOUR_AI, state.matchConfig.difficulty)
+                        }
+                    )
+                    items(quickModes.size) { idx ->
+                        val (info, onClick) = quickModes[idx]
+                        val (label, selected, tag) = info
                         Surface(
-                            color = if (selected) RoyalGold.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface,
+                            color = if (selected) RoyalGold.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (selected) RoyalGold else MaterialTheme.colorScheme.outline),
                             modifier = Modifier
-                                .weight(1f)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { viewModel.startNewGame(m, state.matchConfig.difficulty) }
-                                .testTag("ludo_mode_${m.name.lowercase()}")
+                                .clickable(onClick = onClick)
+                                .testTag(tag)
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                                 Text(
-                                    text = m.label,
+                                    text = label,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (selected) RoyalGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
-                    Surface(
-                        color = if (state.matchConfig.title.contains("Custom") || state.matchConfig.title.contains("Manual"))
-                            RoyalGold.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { showCustomDialog = true }
-                            .testTag("ludo_manual_setup_chip")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
-                            Text(
-                                text = "Custom",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = RoyalGold,
-                                fontWeight = FontWeight.Bold
-                            )
+                    item {
+                        val isCustom = state.matchConfig.title.contains("Custom") || state.matchConfig.title.contains("Team")
+                        Surface(
+                            color = if (isCustom) RoyalGold.copy(alpha = 0.22f) else EmeraldAccent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showCustomDialog = true }
+                                .testTag("ludo_manual_setup_chip")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "Players Studio",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoyalGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
 
-                // Active player scoreboard pills
+                // Active player scoreboard pills with Human/AI & Turn highlight
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     state.matchConfig.activeSeats.forEach { seat ->
                         val color = seat.color
                         val finishedCount = state.tokens.count { it.color == color && it.isFinished }
                         val isTurn = color == state.currentTurnColor && state.winner == null
+                        val isHuman = seat.control == LudoControlType.HUMAN
                         Surface(
-                            color = if (isTurn) color.primaryColor.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
+                            color = if (isTurn) color.primaryColor.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(
-                                width = if (isTurn) 1.5.dp else 1.dp,
+                                width = if (isTurn) 1.8.dp else 1.dp,
                                 color = if (isTurn) color.primaryColor else MaterialTheme.colorScheme.outline
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ludo_player_pill_${color.name.lowercase()}")
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(color.primaryColor)
+                                    Icon(
+                                        imageVector = com.example.ui.hub.avatarVectorIcon(seat.avatar),
+                                        contentDescription = seat.avatar.label,
+                                        tint = color.primaryColor,
+                                        modifier = Modifier.size(13.dp)
                                     )
                                     Text(
                                         text = seat.name,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (isTurn) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                val roleNote = if (isHuman) "Manual" else "AI"
+                                val teamNote = if (state.matchConfig.teamMode) " • T${seat.team}" else ""
                                 Text(
-                                    text = "$finishedCount/4 Home",
+                                    text = "$finishedCount/4 • $roleNote$teamNote",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = color.primaryColor
+                                    color = color.primaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -270,8 +338,7 @@ fun LudoScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
                     ArcadeGLSurfaceView(
@@ -287,6 +354,7 @@ fun LudoScreen(
                             if (picked != null) {
                                 soundFx.triggerHaptic(haptics)
                                 viewModel.selectToken(picked, soundFx) { score, outcome, dur ->
+                                    onSaveRecovery(null)
                                     onRecordMatch(state.matchConfig.title, score, outcome, dur)
                                 }
                             }
@@ -306,70 +374,136 @@ fun LudoScreen(
                             scoreText = "Captures: ${state.capturesByPlayer[winColor] ?: 0} • Turns: ${state.turnCount}",
                             accentColor = winColor.primaryColor,
                             primaryActionLabel = "Play Again",
-                            onPrimaryAction = { viewModel.startCustomGame(state.matchConfig) },
+                            onPrimaryAction = {
+                                onSaveRecovery(null)
+                                viewModel.startCustomGame(state.matchConfig)
+                            },
                             onBackToHub = onBack
                         )
                     }
                 }
 
-                // Bottom Dice & Action Console
+                // Bottom Dice & Action Console (+ Direct Pawn Selector for multiple legal pawns)
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                             .fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.nameFor(activeColor).uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = accent
-                            )
-                            Text(
-                                text = state.statusText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        DiceFaceView(
-                            value = state.diceValue,
-                            accent = accent,
-                            isRolling = state.isRolling
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Button(
-                            onClick = {
-                                soundFx.triggerHaptic(haptics, heavy = true)
-                                viewModel.rollDice(soundFx) { score, outcome, dur ->
-                                    onRecordMatch(state.matchConfig.title, score, outcome, dur)
+                        if (state.isCurrentHuman && state.hasRolled && state.legalTokenIndices.size > 1 && !state.isAnimatingMove && state.winner == null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Pick Pawn:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                state.legalTokenIndices.sorted().forEach { tokIdx ->
+                                    Surface(
+                                        onClick = {
+                                            soundFx.triggerHaptic(haptics)
+                                            viewModel.selectToken(tokIdx, soundFx) { score, outcome, dur ->
+                                                onSaveRecovery(null)
+                                                onRecordMatch(state.matchConfig.title, score, outcome, dur)
+                                            }
+                                        },
+                                        color = accent.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, accent),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .weight(1f)
+                                            .testTag("ludo_pick_pawn_$tokIdx")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Pawn ${tokIdx + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = accent,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
-                            },
-                            enabled = state.isCurrentHuman && !state.hasRolled && !state.isRolling && !state.isAnimatingMove && state.winner == null,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = accent,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("ludo_roll_button")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Rounded.Casino, contentDescription = "Roll Dice", modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (state.hasRolled && state.legalTokenIndices.isNotEmpty()) "Pick" else "Roll",
-                                fontWeight = FontWeight.Bold
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${state.nameFor(activeColor).uppercase()} • ${if (state.isCurrentHuman) "MANUAL TURN" else "AI TURN"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = state.statusText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            DiceFaceView(
+                                value = state.diceValue,
+                                accent = accent,
+                                isRolling = state.isRolling
                             )
+                            Spacer(Modifier.width(10.dp))
+                            val canManualRoll = state.isCurrentHuman && !state.hasRolled && !state.isRolling && !state.isAnimatingMove && state.winner == null
+                            val canSingleMove = state.isCurrentHuman && state.hasRolled && state.legalTokenIndices.size == 1 && !state.isAnimatingMove && state.winner == null
+                            Button(
+                                onClick = {
+                                    soundFx.triggerHaptic(haptics, heavy = true)
+                                    if (canSingleMove) {
+                                        viewModel.selectToken(state.legalTokenIndices.first(), soundFx) { score, outcome, dur ->
+                                            onSaveRecovery(null)
+                                            onRecordMatch(state.matchConfig.title, score, outcome, dur)
+                                        }
+                                    } else {
+                                        viewModel.rollDice(soundFx) { score, outcome, dur ->
+                                            onSaveRecovery(null)
+                                            onRecordMatch(state.matchConfig.title, score, outcome, dur)
+                                        }
+                                    }
+                                },
+                                enabled = canManualRoll || canSingleMove,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("ludo_roll_button")
+                            ) {
+                                Icon(Icons.Rounded.Casino, contentDescription = "Roll Dice", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = when {
+                                        canSingleMove -> "Move"
+                                        state.hasRolled && state.legalTokenIndices.isNotEmpty() -> "Pick"
+                                        !state.isCurrentHuman -> "AI Turn"
+                                        else -> "Roll"
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -380,11 +514,24 @@ fun LudoScreen(
     if (showCustomDialog) {
         LudoCustomPlayersDialog(
             initialConfig = state.matchConfig,
+            settings = settings,
             onDismiss = { showCustomDialog = false },
             onConfirm = { newConfig ->
                 showCustomDialog = false
+                onSaveRecovery(null)
                 viewModel.startCustomGame(newConfig)
             }
+        )
+    }
+
+    if (showSettingsDialog) {
+        ArcadeQuickSettingsDialog(
+            settings = settings,
+            soundEnabled = soundEnabled,
+            hapticsEnabled = hapticsEnabled,
+            onUpdateSettings = onUpdateSettings,
+            onToggleAudio = onToggleAudio,
+            onDismiss = { showSettingsDialog = false }
         )
     }
 }

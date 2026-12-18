@@ -18,6 +18,7 @@ class LobbyShowcase3DScene : ArcadeSceneRenderer {
     @Volatile
     var focusGame: GameKey = GameKey.LUDO
 
+    private var studioStageMesh: GpuMesh? = null
     private var pedestalMesh: GpuMesh? = null
     private var pawnMesh: GpuMesh? = null
     private var coinMesh: GpuMesh? = null
@@ -32,6 +33,7 @@ class LobbyShowcase3DScene : ArcadeSceneRenderer {
     override fun onSurfaceCreated(quality: GraphicsQuality, boardTheme: BoardTheme) {
         shader.compileIfNeeded()
         val segs = quality.sphereSegments
+        studioStageMesh = MeshFactory.createPlane(16f, 16f)
         pedestalMesh = MeshFactory.createCylinder(1.65f, 1.78f, 0.22f, segs)
         pawnMesh = MeshFactory.createLudoPawn(segs)
         coinMesh = MeshFactory.createCylinder(0.32f, 0.32f, 0.11f, segs)
@@ -53,11 +55,21 @@ class LobbyShowcase3DScene : ArcadeSceneRenderer {
         camera.stepAndUpdateMatrices(dtSeconds)
 
         val vp = camera.viewProjMatrix
-        shader.use(camera.cameraPos)
+        shader.use(camera.cameraPos, quality.enableReflections)
 
         val (fr, fg, fb) = boardTheme.frameColorRgb
         val (sr, sg, sb) = boardTheme.surfaceColorRgb
         val (ar, ag, ab) = boardTheme.accentColorRgb
+
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, 0f, -0.46f, 0f)
+        studioStageMesh?.let {
+            shader.drawMesh(
+                it, model, vp,
+                0.08f, 0.12f, 0.23f,
+                metallic = 0.10f, roughness = 0.55f, clearcoat = 0.35f, patternType = 2
+            )
+        }
 
         // Pedestal disc
         Matrix.setIdentityM(model, 0)
@@ -151,6 +163,7 @@ class LobbyShowcase3DScene : ArcadeSceneRenderer {
     }
 
     override fun onRelease() {
+        studioStageMesh?.release()
         pedestalMesh?.release()
         pawnMesh?.release()
         coinMesh?.release()

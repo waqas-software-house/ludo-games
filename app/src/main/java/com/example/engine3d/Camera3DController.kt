@@ -6,14 +6,14 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class CameraPreset(val label: String, val pitchDeg: Float, val yawDeg: Float, val zoom: Float) {
-    CINEMATIC_3D("3D View", 46f, 0f, 1.0f),
-    TOP_DOWN("Top View", 86f, 0f, 0.94f),
+    CINEMATIC_3D("3D View", 44f, 0f, 1.04f),
+    TOP_DOWN("Top View", 87f, 0f, 1.00f),
     LOW_ANGLE("Hero Angle", 28f, -18f, 1.06f)
 }
 
 class Camera3DController(
     initialPreset: CameraPreset = CameraPreset.CINEMATIC_3D,
-    private val baseDistance: Float = 8.4f,
+    private val baseDistance: Float = 7.6f,
     private val targetY: Float = 0f
 ) {
     @Volatile
@@ -41,23 +41,28 @@ class Camera3DController(
         viewportW = width.coerceAtLeast(1)
         viewportH = height.coerceAtLeast(1)
         val aspect = viewportW.toFloat() / viewportH.toFloat()
-        Matrix.perspectiveM(projMatrix, 0, 42f, aspect, 0.3f, 60f)
+        Matrix.perspectiveM(projMatrix, 0, 44f, aspect, 0.3f, 70f)
     }
 
     fun applyPreset(newPreset: CameraPreset) {
         preset = newPreset
-        targetYawDeg = newPreset.yawDeg
+        val normalizedCur = ((yawDeg % 360f) + 360f) % 360f
+        val normalizedTarget = ((newPreset.yawDeg % 360f) + 360f) % 360f
+        var delta = normalizedTarget - normalizedCur
+        if (delta > 180f) delta -= 360f
+        if (delta < -180f) delta += 360f
+        targetYawDeg = yawDeg + delta
         targetPitchDeg = newPreset.pitchDeg
         targetZoom = newPreset.zoom
     }
 
     fun orbitBy(deltaYawDeg: Float, deltaPitchDeg: Float) {
-        targetYawDeg = (targetYawDeg + deltaYawDeg).coerceIn(-65f, 65f)
-        targetPitchDeg = (targetPitchDeg + deltaPitchDeg).coerceIn(18f, 88f)
+        targetYawDeg += deltaYawDeg
+        targetPitchDeg = (targetPitchDeg + deltaPitchDeg).coerceIn(16f, 88f)
     }
 
     fun zoomBy(scaleFactor: Float) {
-        targetZoom = (targetZoom * scaleFactor).coerceIn(0.68f, 1.65f)
+        targetZoom = (targetZoom * scaleFactor).coerceIn(0.60f, 1.85f)
     }
 
     fun reset() {
@@ -70,7 +75,15 @@ class Camera3DController(
         pitchDeg += (targetPitchDeg - pitchDeg) * k
         zoom += (targetZoom - zoom) * k
 
-        val dist = baseDistance / zoom.coerceAtLeast(0.4f)
+        // Compensate distance cleanly on narrow portrait screens so the board never clips horizontally
+        // and pull slightly closer on wider square/tablet viewports to eliminate dead vertical voids.
+        val aspect = (viewportW.toFloat() / viewportH.coerceAtLeast(1).toFloat()).coerceIn(0.50f, 2.20f)
+        val aspectScale = if (aspect < 1.0f) {
+            (1.00f / aspect).coerceIn(1.0f, 1.42f)
+        } else {
+            (1.00f / aspect.coerceAtMost(1.18f)).coerceAtLeast(0.85f)
+        }
+        val dist = (baseDistance * aspectScale) / zoom.coerceAtLeast(0.4f)
         val pitchRad = (pitchDeg * PI / 180.0)
         val yawRad = (yawDeg * PI / 180.0)
 

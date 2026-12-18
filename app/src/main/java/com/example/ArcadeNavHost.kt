@@ -104,9 +104,49 @@ fun ArcadeNavHost(
     var launchRecoverGame by remember { mutableStateOf<GameKey?>(null) }
     var launchDailySeed by remember { mutableStateOf<Int?>(null) }
     var launchCupGame by remember { mutableStateOf<GameKey?>(null) }
+    var launchManualPlayers by remember { mutableStateOf<Int?>(null) }
+    var launchOpenSetup by remember { mutableStateOf(false) }
+    var launchNonce by remember { mutableStateOf(0L) }
+
+    var soundPref by remember { mutableStateOf(soundFx.soundEnabled) }
+    var hapticsPref by remember { mutableStateOf(soundFx.hapticsEnabled) }
+
+    LaunchedEffect(profileState) {
+        val prof = (profileState as? UiState.Success)?.data
+        if (prof != null) {
+            soundFx.soundEnabled = prof.soundEnabled
+            soundFx.hapticsEnabled = prof.hapticsEnabled
+            soundPref = prof.soundEnabled
+            hapticsPref = prof.hapticsEnabled
+        }
+    }
 
     val navController = rememberNavController()
-    val displayName = (profileState as? UiState.Success)?.data?.displayName ?: initialDisplayName
+    val profile = (profileState as? UiState.Success)?.data
+    val displayName = profile?.displayName ?: initialDisplayName
+
+    val toggleAudio: (Boolean, Boolean) -> Unit = { sound, haptics ->
+        soundFx.soundEnabled = sound
+        soundFx.hapticsEnabled = haptics
+        soundPref = sound
+        hapticsPref = haptics
+        arcadeViewModel.updatePreferences(
+            displayName = displayName,
+            avatarColor = profile?.avatarColor ?: "amber",
+            soundEnabled = sound,
+            hapticsEnabled = haptics,
+            avatarIcon = settings.avatarIcon,
+            boardTheme = settings.boardTheme
+        )
+    }
+
+    fun clearLaunchFlags() {
+        launchRecoverGame = null
+        launchDailySeed = null
+        launchCupGame = null
+        launchManualPlayers = null
+        launchOpenSetup = false
+    }
 
     fun modeWithContext(gameKey: GameKey, baseLabel: String, wasDaily: Boolean): String = buildString {
         append(baseLabel)
@@ -133,11 +173,14 @@ fun ArcadeNavHost(
                 tournamentState = tournamentState,
                 statusMessage = statusMessage,
                 onClearStatusMessage = arcadeViewModel::clearStatusMessage,
-                onLaunchGame = { game, recover, dailySeed, isCupMatch ->
-                    launchRecoverGame = if (recover) game else null
-                    launchDailySeed = dailySeed
-                    launchCupGame = if (isCupMatch) game else null
-                    val route = when (game) {
+                onLaunchGame = { opts ->
+                    launchRecoverGame = if (opts.recover) opts.gameKey else null
+                    launchDailySeed = opts.dailySeed
+                    launchCupGame = if (opts.isCupMatch) opts.gameKey else null
+                    launchManualPlayers = opts.manualPlayers
+                    launchOpenSetup = opts.openPlayerSetup
+                    launchNonce += 1L
+                    val route = when (opts.gameKey) {
                         GameKey.LUDO -> ArcadeRoutes.LUDO
                         GameKey.CARROM -> ArcadeRoutes.CARROM
                         GameKey.BUBBLE -> ArcadeRoutes.BUBBLE
@@ -155,6 +198,8 @@ fun ArcadeNavHost(
                 onSavePreferences = { name, color, sound, haptics, avatarIcon, boardTheme ->
                     soundFx.soundEnabled = sound
                     soundFx.hapticsEnabled = haptics
+                    soundPref = sound
+                    hapticsPref = haptics
                     arcadeViewModel.updatePreferences(name, color, sound, haptics, avatarIcon, boardTheme)
                 },
                 onUpdateSettings = arcadeViewModel::updateSettings,
@@ -195,16 +240,25 @@ fun ArcadeNavHost(
         }
 
         composable(ArcadeRoutes.LUDO) {
-            val recovery = if (launchRecoverGame == GameKey.LUDO) recoverySnapshots[GameKey.LUDO] else null
+            val savedSnap = recoverySnapshots[GameKey.LUDO]
+            val recovery = if (launchRecoverGame == GameKey.LUDO) savedSnap else null
             LudoScreen(
                 settings = settings,
+                soundEnabled = soundPref,
+                hapticsEnabled = hapticsPref,
                 recoverySnapshot = recovery,
+                savedRecoverySnapshot = savedSnap,
+                initialManualPlayers = launchManualPlayers,
+                openSetupInitially = launchOpenSetup,
+                launchNonce = launchNonce,
+                onUpdateSettings = arcadeViewModel::updateSettings,
+                onToggleAudio = toggleAudio,
                 onSaveRecovery = { snap ->
                     if (snap != null) arcadeViewModel.saveRecoverySnapshot(snap)
                     else arcadeViewModel.clearRecoverySnapshot(GameKey.LUDO)
                 },
                 onBack = {
-                    launchCupGame = null
+                    clearLaunchFlags()
                     navController.popBackStack()
                 },
                 onRecordMatch = { modeLabel, score, outcome, durationSec ->
@@ -221,16 +275,25 @@ fun ArcadeNavHost(
         }
 
         composable(ArcadeRoutes.CARROM) {
-            val recovery = if (launchRecoverGame == GameKey.CARROM) recoverySnapshots[GameKey.CARROM] else null
+            val savedSnap = recoverySnapshots[GameKey.CARROM]
+            val recovery = if (launchRecoverGame == GameKey.CARROM) savedSnap else null
             CarromScreen(
                 settings = settings,
+                soundEnabled = soundPref,
+                hapticsEnabled = hapticsPref,
                 recoverySnapshot = recovery,
+                savedRecoverySnapshot = savedSnap,
+                initialManualPlayers = launchManualPlayers,
+                openSetupInitially = launchOpenSetup,
+                launchNonce = launchNonce,
+                onUpdateSettings = arcadeViewModel::updateSettings,
+                onToggleAudio = toggleAudio,
                 onSaveRecovery = { snap ->
                     if (snap != null) arcadeViewModel.saveRecoverySnapshot(snap)
                     else arcadeViewModel.clearRecoverySnapshot(GameKey.CARROM)
                 },
                 onBack = {
-                    launchCupGame = null
+                    clearLaunchFlags()
                     navController.popBackStack()
                 },
                 onRecordMatch = { modeLabel, score, outcome, durationSec ->
@@ -247,17 +310,27 @@ fun ArcadeNavHost(
         }
 
         composable(ArcadeRoutes.BUBBLE) {
-            val recovery = if (launchRecoverGame == GameKey.BUBBLE) recoverySnapshots[GameKey.BUBBLE] else null
+            val savedSnap = recoverySnapshots[GameKey.BUBBLE]
+            val recovery = if (launchRecoverGame == GameKey.BUBBLE) savedSnap else null
             val daily = launchDailySeed?.takeIf { arcadeViewModel.dailyChallenge.gameKey == GameKey.BUBBLE }
             BubbleScreen(
                 settings = settings,
+                soundEnabled = soundPref,
+                hapticsEnabled = hapticsPref,
                 dailySeed = daily,
                 recoverySnapshot = recovery,
+                savedRecoverySnapshot = savedSnap,
+                launchNonce = launchNonce,
+                onUpdateSettings = arcadeViewModel::updateSettings,
+                onToggleAudio = toggleAudio,
                 onSaveRecovery = { snap ->
                     if (snap != null) arcadeViewModel.saveRecoverySnapshot(snap)
                     else arcadeViewModel.clearRecoverySnapshot(GameKey.BUBBLE)
                 },
-                onBack = { navController.popBackStack() },
+                onBack = {
+                    clearLaunchFlags()
+                    navController.popBackStack()
+                },
                 onRecordMatch = { modeLabel, score, outcome, level, durationSec ->
                     arcadeViewModel.recordMatchResult(
                         gameKey = GameKey.BUBBLE,
@@ -272,17 +345,27 @@ fun ArcadeNavHost(
         }
 
         composable(ArcadeRoutes.BALL_SORT) {
-            val recovery = if (launchRecoverGame == GameKey.BALL_SORT) recoverySnapshots[GameKey.BALL_SORT] else null
+            val savedSnap = recoverySnapshots[GameKey.BALL_SORT]
+            val recovery = if (launchRecoverGame == GameKey.BALL_SORT) savedSnap else null
             val daily = launchDailySeed?.takeIf { arcadeViewModel.dailyChallenge.gameKey == GameKey.BALL_SORT }
             BallSortScreen(
                 settings = settings,
+                soundEnabled = soundPref,
+                hapticsEnabled = hapticsPref,
                 dailySeed = daily,
                 recoverySnapshot = recovery,
+                savedRecoverySnapshot = savedSnap,
+                launchNonce = launchNonce,
+                onUpdateSettings = arcadeViewModel::updateSettings,
+                onToggleAudio = toggleAudio,
                 onSaveRecovery = { snap ->
                     if (snap != null) arcadeViewModel.saveRecoverySnapshot(snap)
                     else arcadeViewModel.clearRecoverySnapshot(GameKey.BALL_SORT)
                 },
-                onBack = { navController.popBackStack() },
+                onBack = {
+                    clearLaunchFlags()
+                    navController.popBackStack()
+                },
                 onRecordMatch = { modeLabel, score, outcome, level, durationSec ->
                     arcadeViewModel.recordMatchResult(
                         gameKey = GameKey.BALL_SORT,
@@ -297,18 +380,25 @@ fun ArcadeNavHost(
         }
 
         composable(ArcadeRoutes.CASUAL_2048) {
-            val recovery = if (launchRecoverGame == GameKey.CASUAL_2048) recoverySnapshots[GameKey.CASUAL_2048] else null
+            val savedSnap = recoverySnapshots[GameKey.CASUAL_2048]
+            val recovery = if (launchRecoverGame == GameKey.CASUAL_2048) savedSnap else null
             val daily = launchDailySeed?.takeIf { arcadeViewModel.dailyChallenge.gameKey == GameKey.CASUAL_2048 }
             Casual2048Screen(
                 settings = settings,
+                soundEnabled = soundPref,
+                hapticsEnabled = hapticsPref,
                 dailySeed = daily,
                 recoverySnapshot = recovery,
+                savedRecoverySnapshot = savedSnap,
+                launchNonce = launchNonce,
+                onUpdateSettings = arcadeViewModel::updateSettings,
+                onToggleAudio = toggleAudio,
                 onSaveRecovery = { snap ->
                     if (snap != null) arcadeViewModel.saveRecoverySnapshot(snap)
                     else arcadeViewModel.clearRecoverySnapshot(GameKey.CASUAL_2048)
                 },
                 onBack = {
-                    launchCupGame = null
+                    clearLaunchFlags()
                     navController.popBackStack()
                 },
                 onRecordMatch = { modeLabel, score, outcome, durationSec ->

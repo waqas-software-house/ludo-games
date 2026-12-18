@@ -1,0 +1,154 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Player arcade profile, settings, and cumulative progression.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID owning this profile." },
+        "displayName": { "type": "string", "description": "Player display name." },
+        "avatarColor": { "type": "string", "enum": ["amber", "emerald", "cobalt", "crimson", "violet"] },
+        "avatarIcon": { "type": "string", "enum": ["crown", "dice", "trophy", "diamond", "bolt", "star"] },
+        "boardTheme": { "type": "string", "enum": ["mahogany", "obsidian", "marble", "emerald"] },
+        "totalMatchesPlayed": { "type": "integer" },
+        "totalWins": { "type": "integer" },
+        "arcadeXp": { "type": "integer" },
+        "soundEnabled": { "type": "boolean" },
+        "hapticsEnabled": { "type": "boolean" },
+        "achievements": { "type": "array" },
+        "dailyStreak": { "type": "integer" },
+        "lastDailyDate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "displayName", "avatarColor", "totalMatchesPlayed",
+        "totalWins", "arcadeXp", "soundEnabled", "hapticsEnabled", "createdAt", "updatedAt"
+      ]
+    },
+    "GameStat": {
+      "title": "GameStat",
+      "description": "Per-game high scores, levels, and streak statistics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "gameKey": { "type": "string", "enum": ["ludo", "carrom", "bubble", "ball_sort", "casual_2048"] },
+        "highScore": { "type": "integer" },
+        "bestLevel": { "type": "integer" },
+        "matchesPlayed": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "gameKey", "highScore", "bestLevel", "matchesPlayed",
+        "wins", "currentStreak", "bestStreak", "createdAt", "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Recent match or puzzle completion log entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "gameKey": { "type": "string", "enum": ["ludo", "carrom", "bubble", "ball_sort", "casual_2048"] },
+        "modeLabel": { "type": "string" },
+        "score": { "type": "integer" },
+        "outcome": { "type": "string", "enum": ["win", "loss", "completed"] },
+        "durationSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "gameKey", "modeLabel", "score", "outcome", "durationSeconds", "createdAt"]
+    },
+    "MatchRoom": {
+      "title": "MatchRoom",
+      "description": "Real-time online multiplayer room for Ludo Royal and Carrom Board.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "gameKey": { "type": "string", "enum": ["ludo", "carrom"] },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "guestUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "isPrivate": { "type": "boolean" },
+        "invitedUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["waiting", "active", "finished"] },
+        "turnSeat": { "type": "integer" },
+        "winnerSeat": { "type": "integer" },
+        "boardPayload": { "type": "string" },
+        "statusMessage": { "type": "string" },
+        "moveSeq": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode", "gameKey", "hostUid", "hostName", "guestUid", "guestName",
+        "memberUids", "status", "turnSeat", "winnerSeat", "boardPayload",
+        "statusMessage", "moveSeq", "createdAt", "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public leaderboard ranking document per signed-in player.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "avatarIcon": { "type": "string" },
+        "arcadeXp": { "type": "integer" },
+        "totalWins": { "type": "integer" },
+        "totalMatchesPlayed": { "type": "integer" },
+        "bestScore": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "avatarColor", "avatarIcon", "arcadeXp", "totalWins", "totalMatchesPlayed", "bestScore", "updatedAt"]
+    },
+    "FriendInvite": {
+      "title": "FriendInvite",
+      "description": "Direct invitation to join a private or public online match room.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toUid": { "type": "string" },
+        "roomCode": { "type": "string" },
+        "gameKey": { "type": "string", "enum": ["ludo", "carrom"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "toUid", "roomCode", "gameKey", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Stores each player's profile, theme/avatar preferences, achievements, and overall XP."
+    },
+    "/users/{userId}/gameStats/{gameId}": {
+      "schema": { "$ref": "#/entities/GameStat" },
+      "description": "Stores per-game high scores, level progression, and win streaks."
+    },
+    "/users/{userId}/matchHistory/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Stores recent match and puzzle completion history for the signed-in user."
+    },
+    "/matchRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MatchRoom" },
+      "description": "Stores real-time public and private 2-player online match rooms."
+    },
+    "/leaderboards/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Stores global leaderboard standings for signed-in players."
+    },
+    "/friendInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/FriendInvite" },
+      "description": "Stores direct friend room invitations between signed-in players."
+    }
+  }
+}

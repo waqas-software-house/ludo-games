@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Royal Arcade</string>
+    <string name="sign_in_tagline">Five handcrafted tabletop &amp; casual arcade classics with live cloud progress.</string>
+    <string name="sign_in_button">Sign in with Google</string>
+    <string name="arcade_hub_title">Royal Arcade</string>
+    <string name="filter_all">All Games</string>
+    <string name="filter_board">Board Classics</string>
+    <string name="filter_casual">Casual Puzzles</string>
+    <string name="game_ludo">Ludo Royal</string>
+    <string name="game_carrom">Carrom Board</string>
+    <string name="game_bubble">Bubble Shooter</string>
+    <string name="game_ball_sort">Ball Sort</string>
+    <string name="game_casual_2048">Casual 2048</string>
+    <string name="back_to_arcade">Back to Arcade</string>
+    <string name="play_again">Play Again</string>
+    <string name="undo_move">Undo</string>
+    <string name="restart_game">Restart</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="profile_stats">Profile &amp; Stats</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Royal Arcade",
+  "description": "Multi-game arcade suite featuring Ludo, Carrom Board, Bubble Shooter, Ball Sort, and Casual 2048 with cloud progress sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
